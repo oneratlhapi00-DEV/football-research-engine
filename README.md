@@ -11,13 +11,35 @@ An evidence-first personal football research and value workspace running on
    - `SUPABASE_URL`
    - `SUPABASE_SECRET_KEY`
    - `OWNER_EMAIL`
+   - `OPENAI_API_KEY`
+
+   Optional: set `OPENAI_MODEL` to override the background research model
+   (`gpt-5.5` by default).
 
 3. Redeploy the saved Site version after changing hosted environment values.
 
 The secret key is imported only by `lib/supabase.ts` from server-side route
 handlers. The browser calls `/api/fixtures` and never receives the key. The
 schema enables RLS and removes `anon` and `authenticated` access to the
-research tables; the owner-only API route uses the server credential.
+research tables; owner-only API routes use the server credential.
+
+## Research worker
+
+`POST /api/research-runs/:id/process` starts a stored OpenAI Responses API job
+with web search in background mode. `GET /api/research-runs/:id` polls that job
+and, when complete, validates its strict structured output before saving the
+sources, team statistics, team news, H2H record and deterministic model
+predictions to Supabase.
+
+The current probability layer is an evidence-conditioned Poisson baseline. It
+withholds predictions when comparable attacking or defensive evidence is
+missing, and its fair prices are always shown as reference values. Nothing is
+treated as an executable bookmaker quote until an independently verified odds
+feed is connected.
+
+For an existing database, apply
+`supabase/migrations/20260901_research_worker_lifecycle_v2.sql` before deploying
+this worker version. New databases can use `supabase/schema.sql` directly.
 
 ## Prerequisites
 

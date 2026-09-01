@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { authorizeOwner } from "@/lib/server/owner";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 
 const researchRunInput = z.object({
@@ -9,18 +9,7 @@ const researchRunInput = z.object({
 });
 
 const researchRunFields =
-  "id, fixture_id, research_status, data_quality, model_version, created_at";
-
-async function authorizeOwner() {
-  const user = await getChatGPTUser();
-  const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
-
-  return Boolean(
-    user &&
-      ownerEmail &&
-      user.email.trim().toLowerCase() === ownerEmail,
-  );
-}
+  "id, fixture_id, research_status, data_quality, model_version, provider_response_id, error_message, started_at, completed_at, created_at, updated_at";
 
 function configurationError() {
   return NextResponse.json(
@@ -135,6 +124,19 @@ export async function POST(request: Request) {
     .single();
 
   if (error) {
+    if (error.code === "23505") {
+      const { data: racedRun } = await supabase
+        .from("research_runs")
+        .select(researchRunFields)
+        .eq("fixture_id", parsed.data.fixture_id)
+        .in("research_status", ["pending", "running"])
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (racedRun) {
+        return NextResponse.json({ research_run: racedRun, created: false });
+      }
+    }
     return NextResponse.json(
       { error: "The research run could not be created.", code: error.code },
       { status: 500 },

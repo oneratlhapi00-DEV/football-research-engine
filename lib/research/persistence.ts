@@ -1,0 +1,210 @@
+import { getSupabase } from "@/lib/supabase";
+import {
+  generateProbabilities,
+  type ProbabilityResult,
+} from "@/lib/research/probability";
+import type { ResearchPayload, TeamResearch } from "@/lib/research/schema";
+
+function teamStatisticsRow(
+  fixtureId: string,
+  runId: string,
+  team: TeamResearch,
+) {
+  return {
+    fixture_id: fixtureId,
+    research_run_id: runId,
+    team: team.name,
+    sample_type: team.sample_type,
+    matches: team.matches,
+    wins: team.wins,
+    draws: team.draws,
+    losses: team.losses,
+    goals_for: team.goals_for,
+    goals_against: team.goals_against,
+    avg_goals_for: team.avg_goals_for,
+    avg_goals_against: team.avg_goals_against,
+    avg_xg: team.avg_xg,
+    avg_xga: team.avg_xga,
+    btts_rate: team.btts_rate,
+    over_15_rate: team.over_15_rate,
+    over_25_rate: team.over_25_rate,
+    under_35_rate: team.under_35_rate,
+    avg_corners_for: team.avg_corners_for,
+    avg_corners_against: team.avg_corners_against,
+    avg_cards: team.avg_cards,
+    confidence: team.confidence,
+  };
+}
+
+async function clearRunOutputs(runId: string) {
+  const supabase = getSupabase();
+  for (const table of [
+    "research_sources",
+    "team_statistics",
+    "team_news",
+    "h2h_statistics",
+    "predictions",
+  ]) {
+    const { error } = await supabase
+      .from(table)
+      .delete()
+      .eq("research_run_id", runId);
+    if (error) throw new Error(`Could not reset ${table}: ${error.message}`);
+  }
+}
+
+async function insertRows(table: string, rows: Record<string, unknown>[]) {
+  if (rows.length === 0) return;
+  const { error } = await getSupabase().from(table).insert(rows);
+  if (error) throw new Error(`Could not save ${table}: ${error.message}`);
+}
+
+export async function persistCompletedResearch(
+  runId: string,
+  fixtureId: string,
+  research: ResearchPayload,
+): Promise<ProbabilityResult> {
+  const supabase = getSupabase();
+  const model = generateProbabilities(research);
+  await clearRunOutputs(runId);
+
+  await insertRows(
+    "research_sources",
+    research.sources.map((source) => ({
+      fixture_id: fixtureId,
+      research_run_id: runId,
+      source_name: source.name,
+      source_url: source.url,
+      source_type: source.source_type,
+      reliability_score: source.reliability_score,
+    })),
+  );
+
+  await insertRows("team_statistics", [
+    teamStatisticsRow(fixtureId, runId, research.home_team),
+    teamStatisticsRow(fixtureId, runId, research.away_team),
+  ]);
+
+  await insertRows(
+    "team_news",
+    research.team_news.map((news) => ({
+      fixture_id: fixtureId,
+      research_run_id: runId,
+      team: news.team,
+      player_name: news.player_name,
+      news_type: news.news_type,
+      status: news.status,
+      description: news.description,
+      source_url: news.source_url,
+      confidence: news.confidence,
+    })),
+  );
+
+  await insertRows("h2h_statistics", [
+    {
+      fixture_id: fixtureId,
+      research_run_id: runId,
+      matches: research.h2h.matches,
+      home_wins: research.h2h.home_wins,
+      draws: research.h2h.draws,
+      away_wins: research.h2h.away_wins,
+      avg_goals: research.h2h.avg_goals,
+      btts_rate: research.h2h.btts_rate,
+      over_25_rate: research.h2h.over_25_rate,
+    },
+  ]);
+
+  await insertRows(
+    "predictions",
+    model.predictions.map((item) => ({
+      fixture_id: fixtureId,
+      research_run_id: runId,
+      market: item.market,
+      selection: item.selection,
+      probability: item.probability,
+      fair_odds: item.fair_odds,
+      confidence: item.confidence,
+      model_version: item.model_version,
+    })),
+  );
+
+  const { error: runError } = await supabase
+    .from("research_runs")
+    .update({
+      research_status: "completed",
+      research_summary: { evidence: research, model },
+      data_quality: research.data_quality,
+      model_version: model.model_version,
+      completed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      error_message: null,
+    })
+    .eq("id", runId);
+  if (runError) throw new Error(`Could not complete research run: ${runError.message}`);
+
+  const { error: fixtureError } = await supabase
+    .from("fixtures")
+    .update({ status: "researched", updated_at: new Date().toISOString() })
+    .eq("id", fixtureId);
+  if (fixtureError) {
+    throw new Error(`Could not update fixture status: ${fixtureError.message}`);
+  }
+
+  return model;
+}
+
+export async function markResearchRunFailed(runId: string, message: string) {
+  const { error } = await getSupabase()
+    .from("research_runs")
+    .update({
+      research_status: "failed",
+      error_message: message.slice(0, 500),
+      completed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", runId);
+  if (error) throw new Error(`Could not mark research run failed: ${error.message}`);
+}
+
+export async function getResearchRunBundle(runId: string) {
+  const supabase = getSupabase();
+  const [run, predictions, sources, statistics, news, h2h] = await Promise.all([
+    supabase.from("research_runs").select("*").eq("id", runId).maybeSingle(),
+    supabase
+      .from("predictions")
+      .select("id, market, selection, probability, fair_odds, confidence, model_version")
+      .eq("research_run_id", runId)
+      .order("market"),
+    supabase
+      .from("research_sources")
+      .select("id, source_name, source_url, source_type, reliability_score, retrieved_at")
+      .eq("research_run_id", runId)
+      .order("reliability_score", { ascending: false }),
+    supabase
+      .from("team_statistics")
+      .select("*")
+      .eq("research_run_id", runId),
+    supabase.from("team_news").select("*").eq("research_run_id", runId),
+    supabase
+      .from("h2h_statistics")
+      .select("*")
+      .eq("research_run_id", runId)
+      .maybeSingle(),
+  ]);
+
+  const firstError = [run, predictions, sources, statistics, news, h2h].find(
+    (result) => result.error,
+  )?.error;
+  if (firstError) throw new Error(`Could not read research outputs: ${firstError.message}`);
+  if (!run.data) return null;
+
+  return {
+    research_run: run.data,
+    predictions: predictions.data ?? [],
+    sources: sources.data ?? [],
+    team_statistics: statistics.data ?? [],
+    team_news: news.data ?? [],
+    h2h: h2h.data,
+  };
+}
+

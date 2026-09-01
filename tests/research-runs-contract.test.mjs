@@ -2,8 +2,20 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const routeSource = await readFile(
+const queueRouteSource = await readFile(
   new URL("../app/api/research-runs/route.ts", import.meta.url),
+  "utf8",
+);
+const processRouteSource = await readFile(
+  new URL("../app/api/research-runs/[id]/process/route.ts", import.meta.url),
+  "utf8",
+);
+const statusRouteSource = await readFile(
+  new URL("../app/api/research-runs/[id]/route.ts", import.meta.url),
+  "utf8",
+);
+const persistenceSource = await readFile(
+  new URL("../lib/research/persistence.ts", import.meta.url),
   "utf8",
 );
 const pageSource = await readFile(
@@ -12,24 +24,48 @@ const pageSource = await readFile(
 );
 
 test("research-runs API is owner-only and validates its fixture", () => {
-  assert.match(routeSource, /getChatGPTUser/);
-  assert.match(routeSource, /OWNER_EMAIL/);
-  assert.match(routeSource, /fixture_id:\s*z\.string\(\)\.uuid\(\)/);
-  assert.match(routeSource, /\.from\("fixtures"\)/);
-  assert.match(routeSource, /Fixture not found/);
+  assert.match(queueRouteSource, /authorizeOwner/);
+  assert.match(queueRouteSource, /fixture_id:\s*z\.string\(\)\.uuid\(\)/);
+  assert.match(queueRouteSource, /\.from\("fixtures"\)/);
+  assert.match(queueRouteSource, /Fixture not found/);
 });
 
-test("research-runs API reuses active work before creating a pending run", () => {
-  assert.match(routeSource, /\["pending",\s*"running"\]/);
-  assert.match(routeSource, /created:\s*false/);
-  assert.match(routeSource, /research_status:\s*"pending"/);
-  assert.match(routeSource, /model_version:\s*"v0\.1-queue"/);
+test("research-runs API reuses active work and recovers an insert race", () => {
+  assert.match(queueRouteSource, /\["pending",\s*"running"\]/);
+  assert.match(queueRouteSource, /created:\s*false/);
+  assert.match(queueRouteSource, /research_status:\s*"pending"/);
+  assert.match(queueRouteSource, /error\.code === "23505"/);
 });
 
-test("Deep research creates and tracks the run from the dashboard", () => {
+test("worker starts a stored OpenAI background response", () => {
+  assert.match(processRouteSource, /startBackgroundResearch/);
+  assert.match(processRouteSource, /provider_response_id/);
+  assert.match(processRouteSource, /research_status:\s*"running"/);
+  assert.match(processRouteSource, /OPENAI_NOT_CONFIGURED/);
+});
+
+test("status polling persists terminal structured outputs", () => {
+  assert.match(statusRouteSource, /retrieveBackgroundResearch/);
+  assert.match(statusRouteSource, /providerResponse\.status === "completed"/);
+  assert.match(statusRouteSource, /persistCompletedResearch/);
+  for (const table of [
+    "research_sources",
+    "team_statistics",
+    "team_news",
+    "h2h_statistics",
+    "predictions",
+  ]) {
+    assert.match(persistenceSource, new RegExp(`"${table}"`));
+  }
+});
+
+test("dashboard starts and polls the owner-only worker", () => {
   assert.match(pageSource, /fetch\("\/api\/research-runs",\s*\{/);
-  assert.match(pageSource, /fixture_id:\s*result\.fixture\.id/);
-  assert.match(pageSource, /Research run queued/);
-  assert.match(pageSource, /run-status-/);
+  assert.match(pageSource, /\/api\/research-runs\/\$\{runId\}\/process/);
+  assert.match(pageSource, /\/api\/research-runs\/\$\{runId\}/);
   assert.match(pageSource, /window\.setInterval/);
+  assert.match(pageSource, /Deep research started/);
+  assert.doesNotMatch(pageSource, /14 example sources/);
+  assert.match(pageSource, /const initialMarkets:\s*MarketRow\[\]\s*=\s*\[\]/);
+  assert.match(pageSource, /quote:\s*"Reference only"/);
 });

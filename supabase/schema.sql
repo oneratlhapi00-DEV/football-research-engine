@@ -18,7 +18,15 @@ create table if not exists public.research_runs (
   data_quality numeric check (data_quality between 0 and 1),
   research_summary jsonb,
   model_version text,
-  created_at timestamptz not null default now()
+  provider_response_id text,
+  error_message text,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint research_runs_status_check check (
+    research_status in ('pending', 'running', 'completed', 'failed', 'cancelled')
+  )
 );
 
 create table if not exists public.research_sources (
@@ -62,6 +70,7 @@ create table if not exists public.team_statistics (
 create table if not exists public.team_news (
   id uuid primary key default gen_random_uuid(),
   fixture_id uuid not null references public.fixtures(id) on delete cascade,
+  research_run_id uuid references public.research_runs(id) on delete cascade,
   team text,
   player_name text,
   news_type text,
@@ -75,6 +84,7 @@ create table if not exists public.team_news (
 create table if not exists public.h2h_statistics (
   id uuid primary key default gen_random_uuid(),
   fixture_id uuid not null references public.fixtures(id) on delete cascade,
+  research_run_id uuid references public.research_runs(id) on delete cascade,
   matches integer,
   home_wins integer,
   draws integer,
@@ -101,6 +111,7 @@ create table if not exists public.predictions (
 create table if not exists public.bookmaker_odds (
   id uuid primary key default gen_random_uuid(),
   fixture_id uuid not null references public.fixtures(id) on delete cascade,
+  research_run_id uuid references public.research_runs(id) on delete cascade,
   bookmaker text not null,
   jurisdiction text,
   market text not null,
@@ -113,6 +124,7 @@ create table if not exists public.bookmaker_odds (
 create table if not exists public.value_results (
   id uuid primary key default gen_random_uuid(),
   fixture_id uuid not null references public.fixtures(id) on delete cascade,
+  research_run_id uuid references public.research_runs(id) on delete cascade,
   market text not null,
   selection text not null,
   probability numeric check (probability between 0 and 1),
@@ -136,6 +148,22 @@ create table if not exists public.bets (
 
 create index if not exists research_runs_fixture_idx
   on public.research_runs(fixture_id);
+create unique index if not exists research_runs_one_active_per_fixture_idx
+  on public.research_runs(fixture_id)
+  where research_status in ('pending', 'running');
+create unique index if not exists research_runs_provider_response_idx
+  on public.research_runs(provider_response_id)
+  where provider_response_id is not null;
+create index if not exists research_sources_run_idx
+  on public.research_sources(research_run_id);
+create index if not exists team_statistics_run_idx
+  on public.team_statistics(research_run_id);
+create index if not exists team_news_run_idx
+  on public.team_news(research_run_id);
+create index if not exists h2h_statistics_run_idx
+  on public.h2h_statistics(research_run_id);
+create index if not exists predictions_run_idx
+  on public.predictions(research_run_id);
 create index if not exists predictions_fixture_idx
   on public.predictions(fixture_id);
 create index if not exists bookmaker_odds_fixture_recorded_idx

@@ -83,3 +83,52 @@ test("renders sidebar skeletons deterministically", async () => {
   assert.equal(first, second);
   assert.match(first, /--skeleton-width:70%/);
 });
+
+test("probability model preserves complementary market mass", async () => {
+  const { generateProbabilities } = await vite.ssrLoadModule(
+    "/lib/research/probability.ts",
+  );
+  const team = {
+    avg_goals_for: 1.6,
+    avg_goals_against: 1.1,
+    avg_xg: 1.7,
+    avg_xga: 1.2,
+    confidence: 0.72,
+  };
+  const result = generateProbabilities({
+    home_team: team,
+    away_team: { ...team, avg_goals_for: 1.2, avg_xg: 1.3 },
+    data_quality: 0.78,
+  });
+
+  const oneXTwo = result.predictions.filter((item) => item.market === "1X2");
+  const btts = result.predictions.filter((item) => item.market === "BTTS");
+  assert.equal(result.predictions.length, 8);
+  assert.ok(Math.abs(oneXTwo.reduce((sum, item) => sum + item.probability, 0) - 1) < 0.001);
+  assert.ok(Math.abs(btts.reduce((sum, item) => sum + item.probability, 0) - 1) < 0.001);
+  assert.ok(result.predictions.every((item) => item.fair_odds > 1));
+});
+
+test("probability model withholds output when core evidence is absent", async () => {
+  const { generateProbabilities } = await vite.ssrLoadModule(
+    "/lib/research/probability.ts",
+  );
+  const result = generateProbabilities({
+    home_team: {
+      avg_goals_for: null,
+      avg_goals_against: null,
+      avg_xg: null,
+      avg_xga: null,
+    },
+    away_team: {
+      avg_goals_for: null,
+      avg_goals_against: null,
+      avg_xg: null,
+      avg_xga: null,
+    },
+    data_quality: 0.2,
+  });
+
+  assert.deepEqual(result.predictions, []);
+  assert.match(result.warning, /withheld/i);
+});

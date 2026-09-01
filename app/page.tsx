@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Archive,
@@ -44,7 +44,7 @@ type MarketRow = {
   market: string;
   selection: string;
   pModel: number;
-  pLcb: number;
+  pLcb: number | null;
   odds: number;
   quote: "Verified BW" | "Pending recheck" | "Reference only";
   grade: "A" | "B" | "C";
@@ -63,17 +63,50 @@ type ResearchRunRecord = {
   research_status: string;
   data_quality: number | null;
   model_version: string | null;
+  provider_response_id?: string | null;
+  error_message?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  research_summary?: {
+    evidence?: {
+      strongest_supporting_factor?: string;
+      strongest_counter_factor?: string;
+      invalidation_condition?: string;
+      missing_critical_evidence?: string[];
+    };
+    model?: { warning?: string | null };
+  } | null;
   created_at: string;
+};
+
+type PredictionRecord = {
+  id: string;
+  market: string;
+  selection: string;
+  probability: number;
+  fair_odds: number;
+  confidence: number | null;
+  model_version: string | null;
+};
+
+type SourceRecord = {
+  id: string;
+  source_name: string | null;
+  source_url: string;
+  source_type: string | null;
+  reliability_score: number | null;
+  retrieved_at: string;
+};
+
+type ResearchRunBundle = {
+  research_run: ResearchRunRecord;
+  predictions: PredictionRecord[];
+  sources: SourceRecord[];
 };
 
 type DatabaseStatus = "checking" | "connected" | "unconfigured" | "error";
 
-const initialMarkets: MarketRow[] = [
-  { id: "o15", market: "Total goals", selection: "Over 1.5 · FT", pModel: 74.8, pLcb: 68.4, odds: 1.56, quote: "Verified BW", grade: "B" },
-  { id: "dc", market: "Double chance", selection: "Home or draw · FT", pModel: 70.1, pLcb: 64.8, odds: 1.6, quote: "Verified BW", grade: "B" },
-  { id: "u35", market: "Total goals", selection: "Under 3.5 · FT", pModel: 71.3, pLcb: 65.9, odds: 1.42, quote: "Pending recheck", grade: "C" },
-  { id: "btts", market: "Both teams score", selection: "BTTS — Yes · FT", pModel: 61.8, pLcb: 55.2, odds: 1.83, quote: "Reference only", grade: "C" },
-];
+const initialMarkets: MarketRow[] = [];
 
 const navItems = [
   [LayoutDashboard, "Research desk", true],
@@ -83,19 +116,39 @@ const navItems = [
   [Archive, "Post-match audit", false],
 ] as const;
 
-function pct(value: number) {
+function pct(value: number | null) {
+  if (value === null) return "—";
   return `${value.toFixed(1)}%`;
 }
 
-function expectedValue(probability: number, odds: number) {
+function expectedValue(probability: number | null, odds: number) {
+  if (probability === null) return null;
   return (probability / 100) * odds - 1;
 }
 
 function decision(row: MarketRow) {
   const ev = expectedValue(row.pLcb, row.odds);
-  if (row.quote !== "Verified BW") return "RESEARCH ONLY" as const;
+  if (row.quote !== "Verified BW" || ev === null) return "RESEARCH ONLY" as const;
   if (ev <= 0) return "NO BET" as const;
   return "QUALIFIED" as const;
+}
+
+function marketsFromPredictions(predictions: PredictionRecord[]): MarketRow[] {
+  return predictions.map((item) => ({
+    id: item.id,
+    market: item.market,
+    selection: `${item.selection} · FT`,
+    pModel: item.probability * 100,
+    pLcb: null,
+    odds: Math.max(item.fair_odds, 1.01),
+    quote: "Reference only",
+    grade:
+      (item.confidence ?? 0) >= 0.8
+        ? "A"
+        : (item.confidence ?? 0) >= 0.6
+          ? "B"
+          : "C",
+  }));
 }
 
 function StatusPill({ value }: { value: ReturnType<typeof decision> }) {
@@ -114,8 +167,8 @@ function MiniMark({ label }: { label: string }) {
 
 export default function Home() {
   const [markets, setMarkets] = useState(initialMarkets);
-  const [activeFixture, setActiveFixture] = useState("Liverpool vs Arsenal");
-  const [fixtureMeta, setFixtureMeta] = useState("Example workspace · pre-match");
+  const [activeFixture, setActiveFixture] = useState("No active fixture");
+  const [fixtureMeta, setFixtureMeta] = useState("Create a dossier to begin");
   const [mobileNav, setMobileNav] = useState(false);
   const [homeTeam, setHomeTeam] = useState("");
   const [awayTeam, setAwayTeam] = useState("");
@@ -123,10 +176,59 @@ export default function Home() {
   const [researching, setResearching] = useState(false);
   const [activeFixtureId, setActiveFixtureId] = useState<string | null>(null);
   const [activeRun, setActiveRun] = useState<ResearchRunRecord | null>(null);
+  const [livePredictions, setLivePredictions] = useState<PredictionRecord[]>([]);
+  const [liveSources, setLiveSources] = useState<SourceRecord[]>([]);
   const [databaseStatus, setDatabaseStatus] =
     useState<DatabaseStatus>("checking");
 
   const qualified = useMemo(() => markets.filter((row) => decision(row) === "QUALIFIED"), [markets]);
+  const strongestMarket = useMemo(
+    () =>
+      livePredictions.reduce<PredictionRecord | null>(
+        (best, item) => (!best || item.probability > best.probability ? item : best),
+        null,
+      ),
+    [livePredictions],
+  );
+  const evidenceSummary = activeRun?.research_summary?.evidence;
+
+  const applyRunBundle = useCallback((bundle: ResearchRunBundle) => {
+    setActiveRun(bundle.research_run);
+    setLiveSources(bundle.sources || []);
+    setLivePredictions(bundle.predictions || []);
+    setMarkets(marketsFromPredictions(bundle.predictions || []));
+  }, []);
+
+  const requestRunStatus = useCallback(async (runId: string) => {
+    const response = await fetch(`/api/research-runs/${runId}`, {
+      cache: "no-store",
+    });
+    const result = (await response.json()) as ResearchRunBundle & {
+      error?: string;
+    };
+    if (!response.ok || !result.research_run) {
+      throw new Error(result.error || "Research status could not be refreshed.");
+    }
+    applyRunBundle(result);
+    return result;
+  }, [applyRunBundle]);
+
+  const startProviderRun = useCallback(async (runId: string) => {
+    const response = await fetch(`/api/research-runs/${runId}/process`, {
+      method: "POST",
+    });
+    const result = (await response.json()) as {
+      research_run?: ResearchRunRecord;
+      error?: string;
+      detail?: string;
+    };
+    if (!response.ok || !result.research_run) {
+      throw new Error(result.detail || result.error || "Research worker could not start.");
+    }
+    setActiveRun((current) =>
+      current ? { ...current, ...result.research_run } : result.research_run || null,
+    );
+  }, []);
 
   function updateOdds(id: string, odds: number) {
     setMarkets((current) => current.map((row) => (row.id === id ? { ...row, odds } : row)));
@@ -164,7 +266,14 @@ export default function Home() {
               research_runs?: ResearchRunRecord[];
             };
             if (active && runsResponse.ok) {
-              setActiveRun(runsResult.research_runs?.[0] ?? null);
+              const latestRun = runsResult.research_runs?.[0] ?? null;
+              setActiveRun(latestRun);
+              if (latestRun) {
+                if (latestRun.research_status === "pending") {
+                  await startProviderRun(latestRun.id);
+                }
+                await requestRunStatus(latestRun.id);
+              }
             }
           }
           return;
@@ -184,7 +293,7 @@ export default function Home() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [requestRunStatus, startProviderRun]);
 
   useEffect(() => {
     if (
@@ -198,15 +307,12 @@ export default function Home() {
     let active = true;
     const interval = window.setInterval(async () => {
       try {
-        const response = await fetch(
-          `/api/research-runs?fixture_id=${encodeURIComponent(activeFixtureId)}`,
-          { cache: "no-store" },
-        );
-        const result = (await response.json()) as {
-          research_runs?: ResearchRunRecord[];
-        };
-        const latest = result.research_runs?.[0];
-        if (active && response.ok && latest) setActiveRun(latest);
+        const result = await requestRunStatus(activeRun.id);
+        if (active && result.research_run.research_status === "completed") {
+          toast.success("Deep research completed", {
+            description: `${result.sources.length} attributable sources and ${result.predictions.length} model outputs were saved.`,
+          });
+        }
       } catch {
         // The connection badge handles persistent failures. Keep the last
         // confirmed run state visible during a transient polling error.
@@ -217,7 +323,7 @@ export default function Home() {
       active = false;
       window.clearInterval(interval);
     };
-  }, [activeFixtureId, activeRun]);
+  }, [activeFixtureId, activeRun, requestRunStatus]);
 
   async function startResearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -280,17 +386,21 @@ export default function Home() {
         `${result.fixture.competition || "Competition not supplied"} · run ${runResult.research_run.id.slice(0, 8)}`,
       );
       setActiveRun(runResult.research_run);
+      setLivePredictions([]);
+      setLiveSources([]);
+      setMarkets([]);
+      await startProviderRun(runResult.research_run.id);
       setDatabaseStatus("connected");
       setHomeTeam("");
       setAwayTeam("");
       setCompetition("");
       toast.success(
         runResult.created === false
-          ? "Research run already queued"
-          : "Research run queued",
+          ? "Research run resumed"
+          : "Deep research started",
         {
         description:
-          "The dossier and pending run are now tracked in Supabase.",
+          "The background worker is collecting evidence. This page will update automatically.",
         },
       );
     } catch (error) {
@@ -355,7 +465,7 @@ export default function Home() {
           </div>
           <div className="topbar-actions">
             <div className="mode-chip"><span className="live-dot" />Early lineup mode</div>
-            <Button variant="outline" className="hidden border-zinc-200 bg-white text-zinc-700 shadow-none sm:flex" onClick={() => toast.info("Settings stay local until your backend is connected.")}><SlidersHorizontal /> Settings</Button>
+            <Button variant="outline" className="hidden border-zinc-200 bg-white text-zinc-700 shadow-none sm:flex" onClick={() => toast.info("Backend secrets are managed in Site environment variables.")}><SlidersHorizontal /> Settings</Button>
           </div>
         </header>
 
@@ -386,12 +496,12 @@ export default function Home() {
             <div className="versus">VS</div>
             <label><span>Away team</span><Input value={awayTeam} onChange={(event) => setAwayTeam(event.target.value)} placeholder="e.g. Arsenal" /></label>
             <label className="competition-field"><span>Competition <em>optional</em></span><Input value={competition} onChange={(event) => setCompetition(event.target.value)} placeholder="Premier League" /></label>
-            <Button type="submit" className="research-button" disabled={researching}>{researching ? <Activity className="animate-pulse" /> : <FileSearch />}{researching ? "Queuing…" : "Deep research"}</Button>
+            <Button type="submit" className="research-button" disabled={researching}>{researching ? <Activity className="animate-pulse" /> : <FileSearch />}{researching ? "Starting…" : "Deep research"}</Button>
           </form>
 
           <div className="fixture-strip">
             <div className="fixture-title-block"><div className="fixture-icon"><Activity /></div><div><p>Active dossier</p><h3>{activeFixture}</h3><span>{fixtureMeta}</span></div></div>
-            <div className="fixture-teams" aria-label="Example fixture">
+            <div className="fixture-teams" aria-label="Active fixture">
               <div><MiniMark label={activeFixture.split(" vs ")[0] || "Home"} /><span>HOME</span></div>
               <div className="fixture-scoreline"><strong>—</strong><small>PRE</small><strong>—</strong></div>
               <div><MiniMark label={activeFixture.split(" vs ")[1] || "Away"} /><span>AWAY</span></div>
@@ -401,7 +511,8 @@ export default function Home() {
               <div>
                 <p>Research run</p>
                 <strong>{activeRun?.research_status || "Not queued"}</strong>
-                <span>{activeRun ? `ID ${activeRun.id.slice(0, 8)} · ${activeRun.model_version || "model pending"}` : "Create a dossier to begin"}</span>
+                <span>{activeRun ? `ID ${activeRun.id.slice(0, 8)} · ${activeRun.data_quality === null ? activeRun.model_version || "model pending" : `${Math.round(activeRun.data_quality * 100)}% evidence · ${liveSources.length} sources`}` : "Create a dossier to begin"}</span>
+                {activeRun?.error_message && <span className="run-status-error">{activeRun.error_message}</span>}
               </div>
             </div>
           </div>
@@ -410,7 +521,7 @@ export default function Home() {
             <TabsList variant="line" className="tab-list">
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="evidence">Evidence</TabsTrigger>
-              <TabsTrigger value="markets">Market lab <span className="tab-count">4</span></TabsTrigger>
+              <TabsTrigger value="markets">Market lab <span className="tab-count">{markets.length}</span></TabsTrigger>
               <TabsTrigger value="audit">Audit trail</TabsTrigger>
             </TabsList>
 
@@ -418,7 +529,7 @@ export default function Home() {
               <div className="metric-grid">
                 <article className="metric-card metric-dark">
                   <div className="metric-heading"><span>Model agreement</span><Gauge /></div>
-                  <strong>4<span>/5</span></strong><p>Core goal models point in the same direction.</p>
+                  <strong>{activeRun?.research_status === "completed" ? "1" : "—"}<span>/1</span></strong><p>{activeRun?.research_status === "completed" ? "Evidence-conditioned Poisson baseline completed." : "Waiting for a completed evidence record."}</p>
                   <div className="model-dots"><i /><i /><i /><i /><i className="off" /></div>
                 </article>
                 <article className="metric-card">
@@ -428,8 +539,8 @@ export default function Home() {
                 </article>
                 <article className="metric-card">
                   <div className="metric-heading"><span>Strongest signal</span><TrendingUp /></div>
-                  <strong className="signal-value">O1.5</strong><p>Example only · goal-volume thesis with the widest buffer.</p>
-                  <span className="metric-sub">p<sub>LCB</sub> 68.4% · target 1.47+</span>
+                  <strong className="signal-value">{strongestMarket?.selection || "—"}</strong><p>{strongestMarket ? "Highest point probability; research only until calibrated and priced." : "No completed model output yet."}</p>
+                  <span className="metric-sub">{strongestMarket ? `p model ${(strongestMarket.probability * 100).toFixed(1)}% · fair ${strongestMarket.fair_odds.toFixed(2)}` : "p LCB unavailable"}</span>
                 </article>
                 <article className="metric-card metric-warning">
                   <div className="metric-heading"><span>Next checkpoint</span><Clock3 /></div>
@@ -440,53 +551,42 @@ export default function Home() {
 
               <div className="content-grid">
                 <section className="panel-card model-panel">
-                  <div className="panel-header"><div><p className="panel-kicker">Probability namespace</p><h3>Model consensus</h3></div><Badge variant="outline" className="font-mono text-[10px]">DEMO OUTPUT</Badge></div>
+                  <div className="panel-header"><div><p className="panel-kicker">Probability namespace</p><h3>Model output</h3></div><Badge variant="outline" className="font-mono text-[10px]">{livePredictions.length ? "LIVE RUN" : "AWAITING RUN"}</Badge></div>
                   <div className="model-table-head"><span>Signal</span><span>Probability</span><span>Read</span></div>
-                  {[
-                    ["Poisson", 76, "Goal volume"],
-                    ["Dixon–Coles", 73, "Low-score corrected"],
-                    ["xG blend", 79, "Chance quality"],
-                    ["Market prior", 69, "De-vigged quote"],
-                    ["Conservative LCB", 68, "Decision input"],
-                  ].map(([name, value, read], index) => (
-                    <div className="model-row" key={String(name)}>
-                      <span><i className={`model-key key-${index}`} />{name}</span>
-                      <div className="bar-track"><div className={`bar-fill bar-${index}`} style={{ width: `${value}%` }} /></div>
-                      <strong>{value}%</strong><small>{read}</small>
+                  {livePredictions.length ? livePredictions.slice(0, 5).map((item, index) => (
+                    <div className="model-row" key={item.id}>
+                      <span><i className={`model-key key-${index}`} />{item.selection}</span>
+                      <div className="bar-track"><div className={`bar-fill bar-${index}`} style={{ width: `${item.probability * 100}%` }} /></div>
+                      <strong>{Math.round(item.probability * 100)}%</strong><small>{item.market}</small>
                     </div>
-                  ))}
-                  <div className="namespace-note"><HelpCircle /> Only <strong>p<sub>LCB</sub></strong> enters the eligibility gate. Narrative confidence never becomes probability.</div>
+                  )) : <div className="panel-empty"><Activity /><p>Start a fixture dossier. Structured model outputs will appear after the research worker completes.</p></div>}
+                  <div className="namespace-note"><HelpCircle /> These are uncalibrated, evidence-conditioned estimates. No selection qualifies until a conservative bound and a verified executable quote are available.</div>
                 </section>
 
                 <section className="panel-card thesis-panel">
                   <div className="panel-header"><div><p className="panel-kicker">Research synthesis</p><h3>Thesis & counter-case</h3></div><BookOpenCheck className="text-zinc-400" /></div>
-                  <div className="thesis-block positive"><span><Plus /></span><div><strong>Strongest supporting factor</strong><p>Both attack profiles generate repeatable box entries; the longer-window baseline supports at least two total goals.</p></div></div>
-                  <div className="thesis-block negative"><span><Minus /></span><div><strong>Counter-factor</strong><p>A slower first phase and conservative away block could compress shot volume.</p></div></div>
-                  <div className="invalidation-box"><TriangleAlert /><div><strong>Invalidate if</strong><p>Either primary striker misses the XI, or the verified quote moves below 1.47.</p></div></div>
+                  <div className="thesis-block positive"><span><Plus /></span><div><strong>Strongest supporting factor</strong><p>{evidenceSummary?.strongest_supporting_factor || "Awaiting attributable evidence from a completed run."}</p></div></div>
+                  <div className="thesis-block negative"><span><Minus /></span><div><strong>Counter-factor</strong><p>{evidenceSummary?.strongest_counter_factor || "The counter-case will appear when research completes."}</p></div></div>
+                  <div className="invalidation-box"><TriangleAlert /><div><strong>Invalidate if</strong><p>{evidenceSummary?.invalidation_condition || "No invalidation condition has been saved yet."}</p></div></div>
+                  {evidenceSummary?.missing_critical_evidence?.length ? <p className="missing-evidence"><TriangleAlert /> Missing: {evidenceSummary.missing_critical_evidence.join(" · ")}</p> : null}
                 </section>
               </div>
             </TabsContent>
 
             <TabsContent value="evidence" className="tab-panel">
               <section className="panel-card evidence-panel">
-                <div className="panel-header"><div><p className="panel-kicker">Attributable inputs</p><h3>Evidence register</h3></div><Badge className="bg-lime-100 text-lime-900">14 example sources</Badge></div>
+                <div className="panel-header"><div><p className="panel-kicker">Attributable inputs</p><h3>Evidence register</h3></div><Badge className="bg-lime-100 text-lime-900">{liveSources.length ? `${liveSources.length} live sources` : "Awaiting evidence"}</Badge></div>
                 <div className="evidence-grid">
-                  {[
-                    ["Comparable form", "Observed fact", "Last 5 / 10 · home-away split", 92],
-                    ["Chance quality", "Derived statistic", "Compatible xG definition", 86],
-                    ["Team availability", "Conflicted", "One status needs recheck", 61],
-                    ["Tactical continuity", "Analyst inference", "Manager + core XI context", 75],
-                    ["H2H ledger", "Observed fact", "Audit aid · zero model weight", 88],
-                    ["Quote provenance", "Policy control", "Betway BW · freshness gate", 70],
-                  ].map(([title, state, detail, score]) => (
-                    <article key={String(title)}>
-                      <div className="evidence-card-top"><Database /><span>{state}</span></div>
-                      <h4>{title}</h4><p>{detail}</p>
-                      <div className="evidence-score"><Progress value={Number(score)} /><strong>{score}</strong></div>
+                  {liveSources.length ? liveSources.map((source) => (
+                    <article key={source.id}>
+                      <div className="evidence-card-top"><Database /><span>{source.source_type || "source"}</span></div>
+                      <h4>{source.source_name || "Research source"}</h4>
+                      <p><a className="evidence-source-link" href={source.source_url} target="_blank" rel="noreferrer">Open source <ArrowRight /></a></p>
+                      <div className="evidence-score"><Progress value={(source.reliability_score ?? 0) * 100} /><strong>{source.reliability_score === null ? "—" : Math.round(source.reliability_score * 100)}</strong></div>
                     </article>
-                  ))}
+                  )) : <article className="evidence-empty"><Activity /><h4>No saved sources yet</h4><p>Create a dossier or wait for the active background run to complete.</p></article>}
                 </div>
-                <p className="demo-disclaimer"><TriangleAlert /> Values on this preview are fictional interface data. Connect your research API before using any market decision.</p>
+                <p className="demo-disclaimer"><TriangleAlert /> {liveSources.length ? "Sources were collected by the background worker. Verify freshness and metric definitions before any decision." : "No completed research evidence is available yet."}</p>
               </section>
             </TabsContent>
 
@@ -495,25 +595,27 @@ export default function Home() {
                 <div className="panel-header market-header"><div><p className="panel-kicker">Conservative qualification</p><h3>Value gate</h3></div><Button onClick={recalculate} className="bg-zinc-950 text-white hover:bg-zinc-800"><Activity /> Recalculate</Button></div>
                 <div className="market-table-wrap">
                   <table className="market-table">
-                    <thead><tr><th>Market / selection</th><th>p model</th><th>p LCB</th><th>Executable odds</th><th>EV LCB</th><th>Quote</th><th>Decision</th></tr></thead>
+                    <thead><tr><th>Market / selection</th><th>p model</th><th>p LCB</th><th>Manual odds</th><th>EV LCB</th><th>Quote</th><th>Decision</th></tr></thead>
                     <tbody>
                       {markets.map((row) => {
-                        const ev = expectedValue(row.pLcb, row.odds) * 100;
+                        const expected = expectedValue(row.pLcb, row.odds);
+                        const ev = expected === null ? null : expected * 100;
                         return (
                           <tr key={row.id}>
                             <td><span>{row.market}</span><strong>{row.selection}</strong></td>
                             <td>{pct(row.pModel)}</td><td className="font-semibold">{pct(row.pLcb)}</td>
                             <td><div className="odds-input"><span>@</span><input aria-label={`${row.selection} odds`} type="number" min="1.01" step="0.01" value={row.odds} onChange={(event) => updateOdds(row.id, Number(event.target.value))} /></div></td>
-                            <td className={ev > 0 ? "ev-positive" : "ev-negative"}>{ev > 0 ? "+" : ""}{ev.toFixed(1)}%</td>
+                            <td className={ev === null ? "" : ev > 0 ? "ev-positive" : "ev-negative"}>{ev === null ? "—" : `${ev > 0 ? "+" : ""}${ev.toFixed(1)}%`}</td>
                             <td><span className={`quote-state quote-${row.quote.toLowerCase().replaceAll(" ", "-")}`}>{row.quote}</span></td>
                             <td><StatusPill value={decision(row)} /></td>
                           </tr>
                         );
                       })}
+                      {!markets.length && <tr><td className="market-empty" colSpan={7}>No completed model output. Start a fixture dossier to populate this table.</td></tr>}
                     </tbody>
                   </table>
                 </div>
-                <div className="market-footer"><p><ShieldCheck /> Positive midpoint EV is insufficient. Eligibility is controlled by EV at the conservative probability bound.</p><span>Example prices · not live</span></div>
+                <div className="market-footer"><p><ShieldCheck /> Positive midpoint EV is insufficient. Eligibility requires a conservative probability bound and a verified executable quote.</p><span>Model fair prices appear initially · not verified quotes</span></div>
               </section>
             </TabsContent>
 
@@ -524,8 +626,8 @@ export default function Home() {
                   <div className="checklist">
                     {[
                       ["Fixture identity", true, "Canonical teams, competition and kickoff"],
-                      ["Model inputs frozen", true, "Version v0.1-demo · cutoff retained"],
-                      ["Same-line benchmark", true, "De-vig range recorded"],
+                      ["Model inputs frozen", activeRun?.research_status === "completed", activeRun?.model_version || "Awaiting completed run"],
+                      ["Attributable sources", liveSources.length > 0, `${liveSources.length} source${liveSources.length === 1 ? "" : "s"} saved`],
                       ["Official XI", false, "Required at T−75"],
                       ["Final quote freshness", false, "Required at T−10"],
                     ].map(([title, done, note]) => (
@@ -534,17 +636,17 @@ export default function Home() {
                   </div>
                 </section>
                 <section className="panel-card ledger-card">
-                  <div className="panel-header"><div><p className="panel-kicker">Immutable history</p><h3>Decision ledger</h3></div><span className="ledger-id">AN-0901-001</span></div>
-                  <div className="ledger-line"><span>08:41</span><i /><p>Candidate universe frozen: goals, 1X2, double chance, BTTS.</p></div>
-                  <div className="ledger-line"><span>08:44</span><i /><p>H2H weight locked at zero; context retained for audit.</p></div>
-                  <div className="ledger-line"><span>08:47</span><i /><p>Four example markets evaluated; two pass current gates.</p></div>
-                  <div className="ledger-line muted"><span>Next</span><i /><p>Official XI and quote-freshness checkpoint.</p></div>
+                  <div className="panel-header"><div><p className="panel-kicker">Persisted history</p><h3>Run ledger</h3></div><span className="ledger-id">{activeRun ? activeRun.id.slice(0, 12) : "NO-RUN"}</span></div>
+                  <div className="ledger-line"><span>Created</span><i /><p>{activeRun ? new Date(activeRun.created_at).toLocaleString() : "No research run has been created."}</p></div>
+                  <div className="ledger-line"><span>Started</span><i /><p>{activeRun?.started_at ? new Date(activeRun.started_at).toLocaleString() : "Worker has not started."}</p></div>
+                  <div className="ledger-line"><span>Output</span><i /><p>{activeRun?.completed_at ? `${new Date(activeRun.completed_at).toLocaleString()} · ${liveSources.length} sources · ${livePredictions.length} predictions` : "Waiting for a terminal result."}</p></div>
+                  <div className="ledger-line muted"><span>Status</span><i /><p>{activeRun?.research_status || "Not queued"}{activeRun?.error_message ? ` · ${activeRun.error_message}` : ""}</p></div>
                 </section>
               </div>
             </TabsContent>
           </Tabs>
 
-          <footer className="site-footer"><p><ShieldCheck /> No guaranteed hit rate. Singles by default. Never stake money you cannot afford to lose.</p><span>For adults 21+ · Botswana · demo workspace</span></footer>
+          <footer className="site-footer"><p><ShieldCheck /> No guaranteed hit rate. Singles by default. Never stake money you cannot afford to lose.</p><span>For adults 21+ · Botswana · personal research workspace</span></footer>
         </section>
       </main>
     </div>
