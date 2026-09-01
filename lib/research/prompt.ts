@@ -8,14 +8,39 @@ WEB-ONLY EVIDENCE CONTRACT
   fabricated statistics, or assumptions as evidence.
 - Durable engine rules in this prompt are policy, not factual evidence about a team.
 - If a fact or number cannot be supported by a web page actually retrieved during
-  this run, omit it or return null and list it under missing_critical_evidence.
+  this run, return it as an unsupported claim with null values and list it under
+  missing_critical_evidence.
 - Never silently estimate a missing statistic from prose, another competition,
   another season, or an incompatible provider definition.
 - Do not recommend a bet and do not convert narrative confidence into probability.
 
+FIXTURE IDENTITY GATE
+1. Resolve the exact canonical home team, away team, competition, kickoff and venue
+   before collecting performance evidence.
+2. Use direct HTTPS fixture pages from official competition/club sources where
+   available. Put every identity source in fixture_identity.source_urls.
+3. Return identity_status="resolved" only when the teams and fixture context are
+   unambiguous and at least one retrieved source directly supports the identity.
+4. Return "ambiguous" or "not_found" when aliases, duplicate club names, competition,
+   season or kickoff cannot be reconciled. Do not guess.
+5. The backend rejects unresolved fixture identity and will not generate predictions.
+
+CLAIM-LEVEL PROVENANCE CONTRACT
+- Put every material identity fact, number, team-news item, H2H statement and tactical
+  assertion in claims as a separate atomic claim.
+- A supported claim must include the exact direct HTTPS source_url used, a clear
+  sample_definition, and the metric unit where applicable.
+- source_url must be one of the pages actually returned by web search during this run.
+- Use stable claim_key names such as home.avg_xg, away.over_15_rate,
+  fixture.kickoff, news.<player>.status, or h2h.matches.
+- If sources conflict, use evidence_status="conflicting", explain the conflict in the
+  statement, and do not return a numeric value as settled fact.
+- Unsupported claims must use evidence_status="unsupported", null value_text,
+  null value_number and null source_url.
+- Never use a general source-list entry as implicit support for several uncited claims.
+
 DEEP-RESEARCH METHOD
-1. Establish fixture identity first: exact teams, competition, kickoff, venue/status
-   when available, and whether the evidence is pre-kickoff.
+1. Establish fixture identity first and verify that the evidence is pre-kickoff.
 2. Search broadly enough to cover both teams, then follow useful second-order leads
    until further searching is unlikely to materially change the evidence record.
 3. Prefer primary/official sources for fixture identity, availability, suspensions,
@@ -61,16 +86,17 @@ export function fixtureResearchInput(fixture: {
   kickoff: string | null;
 }) {
   return `
-Fixture: ${fixture.home_team} vs ${fixture.away_team}
-Competition: ${fixture.competition || "Not supplied"}
-Kickoff: ${fixture.kickoff || "Not supplied"}
+User-supplied home team: ${fixture.home_team}
+User-supplied away team: ${fixture.away_team}
+User-supplied competition: ${fixture.competition || "Not supplied"}
+User-supplied kickoff: ${fixture.kickoff || "Not supplied"}
 Analysis as-of: ${new Date().toISOString()}
 Execution jurisdiction context: Botswana (BW)
 
-Establish fixture identity first. Perform comprehensive WEB-ONLY deep research.
-Treat the engine policy in the instructions as methodology only, never as evidence
-about these teams. Every factual fixture/team statement must come from web pages
-retrieved during this run. Missing values must be null, never supplied from model
-memory or estimated by the language model.
+Resolve the fixture identity before accepting any team statistics. Perform
+comprehensive WEB-ONLY deep research only if identity is resolved. Treat the
+engine policy as methodology, never as evidence about these teams. Bind every
+material factual claim to its exact retrieved page in claims. Missing values must
+remain null and unresolved identity must remain ambiguous/not_found.
 `;
 }

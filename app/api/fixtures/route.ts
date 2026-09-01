@@ -47,7 +47,7 @@ export async function GET(request: Request) {
 
   const { data, error } = await getSupabase()
     .from("fixtures")
-    .select("id, home_team, away_team, competition, kickoff, status, created_at")
+    .select("id, home_team, away_team, competition, kickoff, status, canonical_home_team, canonical_away_team, canonical_competition, venue, identity_status, identity_confidence, identity_notes, identity_source_urls, identity_resolved_at, created_at")
     .order("created_at", { ascending: false })
     .limit(limit);
 
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
   const { data, error } = await getSupabase()
     .from("fixtures")
     .insert(parsed.data)
-    .select("id, home_team, away_team, competition, kickoff, status, created_at")
+    .select("id, home_team, away_team, competition, kickoff, status, canonical_home_team, canonical_away_team, canonical_competition, venue, identity_status, identity_confidence, identity_notes, identity_source_urls, identity_resolved_at, created_at")
     .single();
 
   if (error) {

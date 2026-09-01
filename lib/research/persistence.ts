@@ -6,6 +6,7 @@ import {
 import type { ResearchPayload, TeamResearch } from "@/lib/research/schema";
 
 const researchOutputTables = [
+  "research_claims",
   "research_sources",
   "team_statistics",
   "team_news",
@@ -59,9 +60,8 @@ export async function persistCompletedResearch(
   runId: string,
   fixtureId: string,
   research: ResearchPayload,
-): Promise<ProbabilityResult> {
+): Promise<ProbabilityResult | null> {
   const supabase = getSupabase();
-  const model = generateProbabilities(research);
   await clearRunOutputs(runId);
 
   const sourceRows = research.sources.map((source) => ({
@@ -70,12 +70,82 @@ export async function persistCompletedResearch(
     source_name: source.name,
     source_url: source.url,
     source_type: source.source_type,
+    purpose: source.purpose,
     reliability_score: source.reliability_score,
+    ledger_verified: true,
   }));
+  const sourceIdByUrl = new Map<string, string>();
   if (sourceRows.length) {
-    const { error } = await supabase.from("research_sources").insert(sourceRows);
+    const { data, error } = await supabase
+      .from("research_sources")
+      .insert(sourceRows)
+      .select("id, source_url");
     if (error) throw new Error(`Could not save research_sources: ${error.message}`);
+    for (const source of data ?? []) sourceIdByUrl.set(source.source_url, source.id);
   }
+
+  const claimRows = research.claims.map((claim) => ({
+    fixture_id: fixtureId,
+    research_run_id: runId,
+    claim_key: claim.claim_key,
+    subject: claim.subject,
+    claim_type: claim.claim_type,
+    statement: claim.statement,
+    value_text: claim.value_text,
+    value_number: claim.value_number,
+    value_unit: claim.value_unit,
+    sample_definition: claim.sample_definition,
+    source_id: claim.source_url ? sourceIdByUrl.get(claim.source_url) ?? null : null,
+    source_url: claim.source_url,
+    evidence_status: claim.evidence_status,
+    confidence: claim.confidence,
+  }));
+  if (claimRows.length) {
+    const { error } = await supabase.from("research_claims").insert(claimRows);
+    if (error) throw new Error(`Could not save research_claims: ${error.message}`);
+  }
+
+  const identity = research.fixture_identity;
+  const identityResolved = identity.identity_status === "resolved";
+  const { error: identityError } = await supabase
+    .from("fixtures")
+    .update({
+      canonical_home_team: identity.home_team,
+      canonical_away_team: identity.away_team,
+      canonical_competition: identity.competition,
+      kickoff: identity.kickoff,
+      venue: identity.venue,
+      identity_status: identity.identity_status,
+      identity_confidence: identity.identity_confidence,
+      identity_notes: identity.identity_notes,
+      identity_source_urls: identity.source_urls,
+      identity_resolved_at: identityResolved ? new Date().toISOString() : null,
+      status: identityResolved ? "researching" : "identity_review",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", fixtureId);
+  if (identityError) {
+    throw new Error(`Could not persist fixture identity: ${identityError.message}`);
+  }
+
+  if (!identityResolved) {
+    const { error } = await supabase
+      .from("research_runs")
+      .update({
+        research_status: "failed",
+        research_summary: { evidence: research },
+        data_quality: research.data_quality,
+        error_message:
+          "Fixture identity could not be resolved unambiguously from verified web evidence.",
+        completed_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", runId);
+    if (error) throw new Error(`Could not save identity review state: ${error.message}`);
+    return null;
+  }
+
+  const model = generateProbabilities(research);
 
   const { error: statisticsError } = await supabase
     .from("team_statistics")
@@ -175,7 +245,7 @@ export async function markResearchRunFailed(runId: string, message: string) {
 
 export async function getResearchRunBundle(runId: string) {
   const supabase = getSupabase();
-  const [run, predictions, sources, statistics, news, h2h] = await Promise.all([
+  const [run, predictions, sources, claims, statistics, news, h2h] = await Promise.all([
     supabase.from("research_runs").select("*").eq("id", runId).maybeSingle(),
     supabase
       .from("predictions")
@@ -188,6 +258,11 @@ export async function getResearchRunBundle(runId: string) {
       .eq("research_run_id", runId)
       .order("reliability_score", { ascending: false }),
     supabase
+      .from("research_claims")
+      .select("*")
+      .eq("research_run_id", runId)
+      .order("claim_key"),
+    supabase
       .from("team_statistics")
       .select("*")
       .eq("research_run_id", runId),
@@ -199,7 +274,7 @@ export async function getResearchRunBundle(runId: string) {
       .maybeSingle(),
   ]);
 
-  const firstError = [run, predictions, sources, statistics, news, h2h].find(
+  const firstError = [run, predictions, sources, claims, statistics, news, h2h].find(
     (result) => result.error,
   )?.error;
   if (firstError) throw new Error(`Could not read research outputs: ${firstError.message}`);
@@ -209,6 +284,7 @@ export async function getResearchRunBundle(runId: string) {
     research_run: run.data,
     predictions: predictions.data ?? [],
     sources: sources.data ?? [],
+    claims: claims.data ?? [],
     team_statistics: statistics.data ?? [],
     team_news: news.data ?? [],
     h2h: h2h.data,

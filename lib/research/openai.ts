@@ -5,6 +5,7 @@ import { fixtureResearchInput, RESEARCH_INSTRUCTIONS } from "@/lib/research/prom
 import {
   ResearchPayloadSchema,
   type ResearchPayload,
+  type TeamResearch,
 } from "@/lib/research/schema";
 
 let client: OpenAI | null = null;
@@ -49,8 +50,6 @@ export async function startBackgroundResearch(
         },
       },
     ],
-    // Web search is the worker's only tool, so required means every run must
-    // perform live retrieval rather than answer from model memory alone.
     tool_choice: "required",
     include: ["web_search_call.action.sources"],
     instructions: RESEARCH_INSTRUCTIONS,
@@ -61,15 +60,15 @@ export async function startBackgroundResearch(
         "football_fixture_research",
         {
           description:
-            "A web-sourced, pre-kickoff football fixture evidence record. Missing metrics are null.",
+            "A web-sourced fixture record with atomic claim provenance. Missing metrics are null.",
         },
       ),
     },
-    max_output_tokens: 12_000,
+    max_output_tokens: 16_000,
     metadata: {
       research_run_id: runId,
       fixture_id: fixture.id,
-      retrieval_policy: "public_web_only",
+      retrieval_policy: "public_web_only_claim_bound",
     },
     safety_identifier: runId,
   });
@@ -116,6 +115,38 @@ function collectWebSearchSourceUrls(response: { output?: unknown }) {
   return urls;
 }
 
+const teamMetricKeys = [
+  "matches",
+  "wins",
+  "draws",
+  "losses",
+  "goals_for",
+  "goals_against",
+  "avg_goals_for",
+  "avg_goals_against",
+  "avg_xg",
+  "avg_xga",
+  "btts_rate",
+  "over_15_rate",
+  "over_25_rate",
+  "under_35_rate",
+  "avg_corners_for",
+  "avg_corners_against",
+  "avg_cards",
+] as const;
+
+function bindTeamMetrics(
+  prefix: "home" | "away",
+  team: TeamResearch,
+  supportedClaimKeys: Set<string>,
+): TeamResearch {
+  const bound = { ...team };
+  for (const key of teamMetricKeys) {
+    if (!supportedClaimKeys.has(`${prefix}.${key}`)) bound[key] = null;
+  }
+  return bound;
+}
+
 export function parseResearchResponse(response: {
   status?: string | null;
   output_text?: string;
@@ -147,31 +178,125 @@ export function parseResearchResponse(response: {
     throw new Error("Research response failed schema validation.");
   }
 
-  // The model may describe a source in structured output, but only URLs that
-  // were actually returned by the Responses API web-search ledger are trusted.
   const sources = validated.data.sources.flatMap((source) => {
     const url = normalizeHttpsUrl(source.url);
     return url && retrievedWebUrls.has(url) ? [{ ...source, url }] : [];
   });
-
   if (!sources.length) {
     throw new Error(
       "Research output cited no source that matched the web-search source ledger.",
     );
   }
 
+  const retainedSourceUrls = new Set(sources.map((source) => source.url));
+  const claims = validated.data.claims.map((claim) => {
+    const sourceUrl = normalizeHttpsUrl(claim.source_url);
+    const sourceVerified = Boolean(
+      sourceUrl && retainedSourceUrls.has(sourceUrl),
+    );
+
+    if (claim.evidence_status === "supported" && sourceVerified) {
+      return { ...claim, source_url: sourceUrl };
+    }
+
+    return {
+      ...claim,
+      value_text: null,
+      value_number: null,
+      source_url: sourceVerified ? sourceUrl : null,
+      evidence_status:
+        claim.evidence_status === "conflicting"
+          ? ("conflicting" as const)
+          : ("unsupported" as const),
+    };
+  });
+
+  const supportedClaimKeys = new Set(
+    claims
+      .filter((claim) => claim.evidence_status === "supported")
+      .map((claim) => claim.claim_key),
+  );
+
+  const identitySourceUrls = validated.data.fixture_identity.source_urls
+    .map(normalizeHttpsUrl)
+    .filter(
+      (url): url is string => Boolean(url && retainedSourceUrls.has(url)),
+    );
+  const identityConfidence =
+    validated.data.fixture_identity.identity_confidence ?? 0;
+  const identityStatus =
+    validated.data.fixture_identity.identity_status === "resolved" &&
+    identitySourceUrls.length > 0 &&
+    identityConfidence >= 0.7
+      ? "resolved"
+      : validated.data.fixture_identity.identity_status === "not_found"
+        ? "not_found"
+        : "ambiguous";
+
+  if (
+    identityStatus === "resolved" &&
+    !claims.some(
+      (claim) =>
+        claim.evidence_status === "supported" &&
+        claim.claim_type === "identity",
+    )
+  ) {
+    throw new Error(
+      "Resolved fixture identity did not include an atomic supported identity claim.",
+    );
+  }
+
+  const h2h = { ...validated.data.h2h };
+  for (const key of [
+    "matches",
+    "home_wins",
+    "draws",
+    "away_wins",
+    "avg_goals",
+    "btts_rate",
+    "over_25_rate",
+  ] as const) {
+    if (!supportedClaimKeys.has(`h2h.${key}`)) h2h[key] = null;
+  }
+
   return {
     ...validated.data,
+    fixture_identity: {
+      ...validated.data.fixture_identity,
+      identity_status: identityStatus,
+      source_urls: identitySourceUrls,
+    },
+    home_team: bindTeamMetrics(
+      "home",
+      validated.data.home_team,
+      supportedClaimKeys,
+    ),
+    away_team: bindTeamMetrics(
+      "away",
+      validated.data.away_team,
+      supportedClaimKeys,
+    ),
+    h2h,
+    claims,
+    tactical_notes: claims
+      .filter(
+        (claim) =>
+          claim.claim_type === "tactical" &&
+          claim.evidence_status === "supported",
+      )
+      .map((claim) => claim.statement),
     sources,
-    team_news: validated.data.team_news.map((item) => {
+    team_news: validated.data.team_news.flatMap((item) => {
       const sourceUrl = normalizeHttpsUrl(item.source_url);
-      return {
-        ...item,
-        source_url:
-          sourceUrl && retrievedWebUrls.has(sourceUrl) ? sourceUrl : null,
-      };
+      return sourceUrl && retainedSourceUrls.has(sourceUrl)
+        ? [{ ...item, source_url: sourceUrl }]
+        : [];
     }),
-    data_quality: Math.min(validated.data.data_quality, sources.length ? 1 : 0.25),
+    data_quality: Math.min(
+      validated.data.data_quality,
+      claims.filter((claim) => claim.evidence_status === "supported").length /
+        Math.max(claims.length, 1),
+    ),
   };
 }
 

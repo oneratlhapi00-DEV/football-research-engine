@@ -59,6 +59,11 @@ type FixtureRecord = {
   home_team: string;
   away_team: string;
   competition: string | null;
+  canonical_home_team?: string | null;
+  canonical_away_team?: string | null;
+  canonical_competition?: string | null;
+  identity_status?: "unresolved" | "resolved" | "ambiguous" | "not_found";
+  identity_confidence?: number | null;
 };
 
 type ResearchRunRecord = {
@@ -102,10 +107,26 @@ type SourceRecord = {
   retrieved_at: string;
 };
 
+type ClaimRecord = {
+  id: string;
+  claim_key: string;
+  subject: string;
+  claim_type: string;
+  statement: string;
+  value_text: string | null;
+  value_number: number | null;
+  value_unit: string | null;
+  sample_definition: string | null;
+  source_url: string | null;
+  evidence_status: "supported" | "unsupported" | "conflicting";
+  confidence: number | null;
+};
+
 type ResearchRunBundle = {
   research_run: ResearchRunRecord;
   predictions: PredictionRecord[];
   sources: SourceRecord[];
+  claims: ClaimRecord[];
 };
 
 type DatabaseStatus = "checking" | "connected" | "unconfigured" | "error";
@@ -183,6 +204,7 @@ export default function Home() {
   const [activeRun, setActiveRun] = useState<ResearchRunRecord | null>(null);
   const [livePredictions, setLivePredictions] = useState<PredictionRecord[]>([]);
   const [liveSources, setLiveSources] = useState<SourceRecord[]>([]);
+  const [liveClaims, setLiveClaims] = useState<ClaimRecord[]>([]);
   const [databaseStatus, setDatabaseStatus] =
     useState<DatabaseStatus>("checking");
 
@@ -200,6 +222,7 @@ export default function Home() {
   const applyRunBundle = useCallback((bundle: ResearchRunBundle) => {
     setActiveRun(bundle.research_run);
     setLiveSources(bundle.sources || []);
+    setLiveClaims(bundle.claims || []);
     setLivePredictions(bundle.predictions || []);
     setMarkets(marketsFromPredictions(bundle.predictions || []));
   }, []);
@@ -258,9 +281,11 @@ export default function Home() {
           const latest = result.fixtures?.[0];
           if (latest) {
             setActiveFixtureId(latest.id);
-            setActiveFixture(`${latest.home_team} vs ${latest.away_team}`);
+            const resolvedHome = latest.canonical_home_team || latest.home_team;
+            const resolvedAway = latest.canonical_away_team || latest.away_team;
+            setActiveFixture(`${resolvedHome} vs ${resolvedAway}`);
             setFixtureMeta(
-              `${latest.competition || "Competition not supplied"} · saved dossier`,
+              `${latest.canonical_competition || latest.competition || "Competition not supplied"} · identity ${latest.identity_status || "unresolved"}`,
             );
 
             const runsResponse = await fetch(
@@ -393,6 +418,7 @@ export default function Home() {
       setActiveRun(runResult.research_run);
       setLivePredictions([]);
       setLiveSources([]);
+      setLiveClaims([]);
       setMarkets([]);
       await startProviderRun(runResult.research_run.id);
       setDatabaseStatus("connected");
@@ -602,7 +628,7 @@ export default function Home() {
 
             <TabsContent value="evidence" className="tab-panel">
               <section className="panel-card evidence-panel">
-                <div className="panel-header"><div><p className="panel-kicker">Attributable inputs</p><h3>Evidence register</h3></div><Badge className="bg-lime-100 text-lime-900">{liveSources.length ? `${liveSources.length} live sources` : "Awaiting evidence"}</Badge></div>
+                <div className="panel-header"><div><p className="panel-kicker">Attributable inputs</p><h3>Evidence register</h3></div><Badge className="bg-lime-100 text-lime-900">{liveClaims.length ? `${liveClaims.filter((claim) => claim.evidence_status === "supported").length} supported claims` : "Awaiting evidence"}</Badge></div>
                 <div className="evidence-grid">
                   {liveSources.length ? liveSources.map((source) => (
                     <article key={source.id}>
@@ -613,7 +639,19 @@ export default function Home() {
                     </article>
                   )) : <article className="evidence-empty"><Activity /><h4>No saved sources yet</h4><p>Create a dossier or wait for the active background run to complete.</p></article>}
                 </div>
-                <p className="demo-disclaimer"><TriangleAlert /> {liveSources.length ? "Sources were collected by the background worker. Verify freshness and metric definitions before any decision." : "No completed research evidence is available yet."}</p>
+                <div className="panel-header claim-register-header"><div><p className="panel-kicker">Atomic provenance</p><h3>Claim register</h3></div><Badge variant="outline">{liveClaims.length} claims</Badge></div>
+                <div className="evidence-grid">
+                  {liveClaims.length ? liveClaims.slice(0, 18).map((claim) => (
+                    <article key={claim.id}>
+                      <div className="evidence-card-top"><ShieldCheck /><span>{claim.evidence_status}</span></div>
+                      <h4>{claim.claim_key}</h4>
+                      <p>{claim.statement}</p>
+                      <p className="metric-sub">{claim.sample_definition || "Sample not supplied"}</p>
+                      {claim.source_url ? <p><a className="evidence-source-link" href={claim.source_url} target="_blank" rel="noreferrer">Exact evidence <ArrowRight /></a></p> : null}
+                    </article>
+                  )) : <article className="evidence-empty"><Activity /><h4>No atomic claims yet</h4><p>A completed v4 research run will bind each material fact to its exact web page.</p></article>}
+                </div>
+                <p className="demo-disclaimer"><TriangleAlert /> {liveSources.length ? "Only ledger-verified URLs can support claims. Unsupported values remain null." : "No completed research evidence is available yet."}</p>
               </section>
             </TabsContent>
 
