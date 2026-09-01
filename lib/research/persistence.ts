@@ -1,4 +1,4 @@
-import { getSupabase } from "@/lib/supabase";
+import type { Database } from "@/lib/database.types";\nimport { getSupabase } from "@/lib/supabase";
 import {
   generateProbabilities,
   type ProbabilityResult,
@@ -53,7 +53,7 @@ async function clearRunOutputs(runId: string) {
   }
 }
 
-async function insertRows(table: string, rows: Record<string, unknown>[]) {
+async function insertRows<T extends ResearchOutputTable>(\n  table: T,\n  rows: InsertRow<T>[],\n) {
   if (rows.length === 0) return;
   const { error } = await getSupabase().from(table).insert(rows);
   if (error) throw new Error(`Could not save ${table}: ${error.message}`);
