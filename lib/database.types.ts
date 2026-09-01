@@ -133,33 +133,60 @@ export type Database = {
       fixtures: {
         Row: {
           away_team: string
+          canonical_away_team: string | null
+          canonical_competition: string | null
+          canonical_home_team: string | null
           competition: string | null
           created_at: string
           home_team: string
           id: string
+          identity_confidence: number | null
+          identity_notes: string | null
+          identity_resolved_at: string | null
+          identity_source_urls: string[]
+          identity_status: string
           kickoff: string | null
           status: string
           updated_at: string
+          venue: string | null
         }
         Insert: {
           away_team: string
+          canonical_away_team?: string | null
+          canonical_competition?: string | null
+          canonical_home_team?: string | null
           competition?: string | null
           created_at?: string
           home_team: string
           id?: string
+          identity_confidence?: number | null
+          identity_notes?: string | null
+          identity_resolved_at?: string | null
+          identity_source_urls?: string[]
+          identity_status?: string
           kickoff?: string | null
           status?: string
           updated_at?: string
+          venue?: string | null
         }
         Update: {
           away_team?: string
+          canonical_away_team?: string | null
+          canonical_competition?: string | null
+          canonical_home_team?: string | null
           competition?: string | null
           created_at?: string
           home_team?: string
           id?: string
+          identity_confidence?: number | null
+          identity_notes?: string | null
+          identity_resolved_at?: string | null
+          identity_source_urls?: string[]
+          identity_status?: string
           kickoff?: string | null
           status?: string
           updated_at?: string
+          venue?: string | null
         }
         Relationships: []
       }
@@ -324,6 +351,85 @@ export type Database = {
         }
         Relationships: []
       }
+      research_claims: {
+        Row: {
+          claim_key: string
+          claim_type: string
+          confidence: number | null
+          evidence_status: string
+          fixture_id: string
+          id: string
+          research_run_id: string
+          retrieved_at: string
+          sample_definition: string | null
+          source_id: string | null
+          source_url: string | null
+          statement: string
+          subject: string
+          value_number: number | null
+          value_text: string | null
+          value_unit: string | null
+        }
+        Insert: {
+          claim_key: string
+          claim_type: string
+          confidence?: number | null
+          evidence_status: string
+          fixture_id: string
+          id?: string
+          research_run_id: string
+          retrieved_at?: string
+          sample_definition?: string | null
+          source_id?: string | null
+          source_url?: string | null
+          statement: string
+          subject: string
+          value_number?: number | null
+          value_text?: string | null
+          value_unit?: string | null
+        }
+        Update: {
+          claim_key?: string
+          claim_type?: string
+          confidence?: number | null
+          evidence_status?: string
+          fixture_id?: string
+          id?: string
+          research_run_id?: string
+          retrieved_at?: string
+          sample_definition?: string | null
+          source_id?: string | null
+          source_url?: string | null
+          statement?: string
+          subject?: string
+          value_number?: number | null
+          value_text?: string | null
+          value_unit?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_claims_fixture_id_fkey"
+            columns: ["fixture_id"]
+            isOneToOne: false
+            referencedRelation: "fixtures"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_claims_research_run_id_fkey"
+            columns: ["research_run_id"]
+            isOneToOne: false
+            referencedRelation: "research_runs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_claims_source_id_fkey"
+            columns: ["source_id"]
+            isOneToOne: false
+            referencedRelation: "research_sources"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_runs: {
         Row: {
           completed_at: string | null
@@ -381,6 +487,8 @@ export type Database = {
         Row: {
           fixture_id: string
           id: string
+          ledger_verified: boolean
+          purpose: string | null
           reliability_score: number | null
           research_run_id: string | null
           retrieved_at: string
@@ -391,6 +499,8 @@ export type Database = {
         Insert: {
           fixture_id: string
           id?: string
+          ledger_verified?: boolean
+          purpose?: string | null
           reliability_score?: number | null
           research_run_id?: string | null
           retrieved_at?: string
@@ -401,6 +511,8 @@ export type Database = {
         Update: {
           fixture_id?: string
           id?: string
+          ledger_verified?: boolean
+          purpose?: string | null
           reliability_score?: number | null
           research_run_id?: string | null
           retrieved_at?: string
