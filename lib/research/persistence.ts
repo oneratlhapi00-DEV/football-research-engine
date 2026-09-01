@@ -1,4 +1,3 @@
-import type { Database } from "@/lib/database.types";
 import { getSupabase } from "@/lib/supabase";
 import {
   generateProbabilities,
@@ -13,10 +12,6 @@ const researchOutputTables = [
   "h2h_statistics",
   "predictions",
 ] as const;
-
-type ResearchOutputTable = (typeof researchOutputTables)[number];
-type InsertRow<T extends ResearchOutputTable> =
-  Database["public"]["Tables"][T]["Insert"];
 
 function teamStatisticsRow(
   fixtureId: string,
@@ -60,15 +55,6 @@ async function clearRunOutputs(runId: string) {
   }
 }
 
-async function insertRows<T extends ResearchOutputTable>(
-  table: T,
-  rows: InsertRow<T>[],
-) {
-  if (rows.length === 0) return;
-  const { error } = await getSupabase().from(table).insert(rows);
-  if (error) throw new Error(`Could not save ${table}: ${error.message}`);
-}
-
 export async function persistCompletedResearch(
   runId: string,
   fixtureId: string,
@@ -78,39 +64,46 @@ export async function persistCompletedResearch(
   const model = generateProbabilities(research);
   await clearRunOutputs(runId);
 
-  await insertRows(
-    "research_sources",
-    research.sources.map((source) => ({
-      fixture_id: fixtureId,
-      research_run_id: runId,
-      source_name: source.name,
-      source_url: source.url,
-      source_type: source.source_type,
-      reliability_score: source.reliability_score,
-    })),
-  );
+  const sourceRows = research.sources.map((source) => ({
+    fixture_id: fixtureId,
+    research_run_id: runId,
+    source_name: source.name,
+    source_url: source.url,
+    source_type: source.source_type,
+    reliability_score: source.reliability_score,
+  }));
+  if (sourceRows.length) {
+    const { error } = await supabase.from("research_sources").insert(sourceRows);
+    if (error) throw new Error(`Could not save research_sources: ${error.message}`);
+  }
 
-  await insertRows("team_statistics", [
-    teamStatisticsRow(fixtureId, runId, research.home_team),
-    teamStatisticsRow(fixtureId, runId, research.away_team),
-  ]);
+  const { error: statisticsError } = await supabase
+    .from("team_statistics")
+    .insert([
+      teamStatisticsRow(fixtureId, runId, research.home_team),
+      teamStatisticsRow(fixtureId, runId, research.away_team),
+    ]);
+  if (statisticsError) {
+    throw new Error(`Could not save team_statistics: ${statisticsError.message}`);
+  }
 
-  await insertRows(
-    "team_news",
-    research.team_news.map((news) => ({
-      fixture_id: fixtureId,
-      research_run_id: runId,
-      team: news.team,
-      player_name: news.player_name,
-      news_type: news.news_type,
-      status: news.status,
-      description: news.description,
-      source_url: news.source_url,
-      confidence: news.confidence,
-    })),
-  );
+  const newsRows = research.team_news.map((news) => ({
+    fixture_id: fixtureId,
+    research_run_id: runId,
+    team: news.team,
+    player_name: news.player_name,
+    news_type: news.news_type,
+    status: news.status,
+    description: news.description,
+    source_url: news.source_url,
+    confidence: news.confidence,
+  }));
+  if (newsRows.length) {
+    const { error } = await supabase.from("team_news").insert(newsRows);
+    if (error) throw new Error(`Could not save team_news: ${error.message}`);
+  }
 
-  await insertRows("h2h_statistics", [
+  const { error: h2hError } = await supabase.from("h2h_statistics").insert([
     {
       fixture_id: fixtureId,
       research_run_id: runId,
@@ -123,20 +116,24 @@ export async function persistCompletedResearch(
       over_25_rate: research.h2h.over_25_rate,
     },
   ]);
+  if (h2hError) {
+    throw new Error(`Could not save h2h_statistics: ${h2hError.message}`);
+  }
 
-  await insertRows(
-    "predictions",
-    model.predictions.map((item) => ({
-      fixture_id: fixtureId,
-      research_run_id: runId,
-      market: item.market,
-      selection: item.selection,
-      probability: item.probability,
-      fair_odds: item.fair_odds,
-      confidence: item.confidence,
-      model_version: item.model_version,
-    })),
-  );
+  const predictionRows = model.predictions.map((item) => ({
+    fixture_id: fixtureId,
+    research_run_id: runId,
+    market: item.market,
+    selection: item.selection,
+    probability: item.probability,
+    fair_odds: item.fair_odds,
+    confidence: item.confidence,
+    model_version: item.model_version,
+  }));
+  if (predictionRows.length) {
+    const { error } = await supabase.from("predictions").insert(predictionRows);
+    if (error) throw new Error(`Could not save predictions: ${error.message}`);
+  }
 
   const { error: runError } = await supabase
     .from("research_runs")
