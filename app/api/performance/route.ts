@@ -19,7 +19,7 @@ export async function GET() {
 
   const bets = data ?? [];
   const settled = bets.filter((bet) => bet.result && bet.result !== "pending");
-  const decided = settled.filter((bet) => ["win", "loss"].includes(bet.result));
+  const decided = settled.filter((bet) => bet.result === "win" || bet.result === "loss");
   const totalStake = settled.reduce((sum, bet) => sum + Number(bet.stake || 0), 0);
   const profit = settled.reduce((sum, bet) => sum + Number(bet.profit || 0), 0);
   const wins = decided.filter((bet) => bet.result === "win").length;

@@ -1,6 +1,8 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-let client: ReturnType<typeof createClient> | null = null;
+import type { Database } from "@/lib/database.types";
+
+let client: SupabaseClient<Database> | null = null;
 
 export function isSupabaseConfigured() {
   return Boolean(
@@ -17,7 +19,7 @@ export function getSupabase() {
   }
 
   if (!client) {
-    client = createClient(url, secret, {
+    client = createClient<Database>(url, secret, {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
