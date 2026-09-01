@@ -1,7 +1,7 @@
 # Football Research Engine
 
 An evidence-first personal football research and value workspace running on
-[vinext](https://github.com/cloudflare/vinext) and Supabase.
+Next.js, Vercel, Supabase and OpenAI web search.
 
 ## Supabase setup
 
@@ -44,6 +44,24 @@ research prompt as **engine policy**. They may tell the worker what to research
 Betway Botswana execution context), but they are never factual evidence about a
 specific fixture. Fixture/team facts must come from pages retrieved during the
 current web-search run. Missing facts remain `null`.
+
+The worker requests `web_search_call.action.sources` from the Responses API.
+
+### Fixture identity and claim provenance v4
+
+Every research run resolves canonical teams, competition, kickoff and venue before
+probability generation. Ambiguous or missing fixture identity is saved for review
+and fails closed without predictions.
+
+Material facts are stored as atomic rows in `research_claims`. A supported claim
+must reference a `research_sources` row whose HTTPS URL survived the current
+Responses API web-search ledger validation. Uncited metrics are set to `null`;
+conflicting evidence is recorded without treating a number as settled fact. The
+Evidence tab exposes the claim key, sample definition and exact supporting page.
+
+`GET /api/health` performs a safe read-only Supabase connection check and reports
+whether the OpenAI worker is configured. It returns statuses only and never returns
+secret values.
 
 The worker requests `web_search_call.action.sources` from the Responses API.
 After completion, the backend builds a source allowlist from those returned web
@@ -187,3 +205,7 @@ The timeout defaults can be overridden for a controlled canary with `SITES_INSTA
 
 - [vinext Documentation](https://github.com/cloudflare/vinext)
 - [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+
+
+Existing databases must also apply
+`supabase/migrations/20260901_claim_provenance_fixture_identity_v4.sql`.
