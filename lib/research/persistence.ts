@@ -6,6 +6,18 @@ import {
 } from "@/lib/research/probability";
 import type { ResearchPayload, TeamResearch } from "@/lib/research/schema";
 
+const researchOutputTables = [
+  "research_sources",
+  "team_statistics",
+  "team_news",
+  "h2h_statistics",
+  "predictions",
+] as const;
+
+type ResearchOutputTable = (typeof researchOutputTables)[number];
+type InsertRow<T extends ResearchOutputTable> =
+  Database["public"]["Tables"][T]["Insert"];
+
 function teamStatisticsRow(
   fixtureId: string,
   runId: string,
@@ -39,13 +51,7 @@ function teamStatisticsRow(
 
 async function clearRunOutputs(runId: string) {
   const supabase = getSupabase();
-  for (const table of [
-    "research_sources",
-    "team_statistics",
-    "team_news",
-    "h2h_statistics",
-    "predictions",
-  ]) {
+  for (const table of researchOutputTables) {
     const { error } = await supabase
       .from(table)
       .delete()
