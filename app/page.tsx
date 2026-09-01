@@ -57,6 +57,15 @@ type FixtureRecord = {
   competition: string | null;
 };
 
+type ResearchRunRecord = {
+  id: string;
+  fixture_id: string;
+  research_status: string;
+  data_quality: number | null;
+  model_version: string | null;
+  created_at: string;
+};
+
 type DatabaseStatus = "checking" | "connected" | "unconfigured" | "error";
 
 const initialMarkets: MarketRow[] = [
@@ -112,6 +121,8 @@ export default function Home() {
   const [awayTeam, setAwayTeam] = useState("");
   const [competition, setCompetition] = useState("");
   const [researching, setResearching] = useState(false);
+  const [activeFixtureId, setActiveFixtureId] = useState<string | null>(null);
+  const [activeRun, setActiveRun] = useState<ResearchRunRecord | null>(null);
   const [databaseStatus, setDatabaseStatus] =
     useState<DatabaseStatus>("checking");
 
@@ -139,10 +150,22 @@ export default function Home() {
           setDatabaseStatus("connected");
           const latest = result.fixtures?.[0];
           if (latest) {
+            setActiveFixtureId(latest.id);
             setActiveFixture(`${latest.home_team} vs ${latest.away_team}`);
             setFixtureMeta(
               `${latest.competition || "Competition not supplied"} · saved dossier`,
             );
+
+            const runsResponse = await fetch(
+              `/api/research-runs?fixture_id=${encodeURIComponent(latest.id)}`,
+              { cache: "no-store" },
+            );
+            const runsResult = (await runsResponse.json()) as {
+              research_runs?: ResearchRunRecord[];
+            };
+            if (active && runsResponse.ok) {
+              setActiveRun(runsResult.research_runs?.[0] ?? null);
+            }
           }
           return;
         }
@@ -162,6 +185,39 @@ export default function Home() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      !activeFixtureId ||
+      !activeRun ||
+      !["pending", "running"].includes(activeRun.research_status)
+    ) {
+      return;
+    }
+
+    let active = true;
+    const interval = window.setInterval(async () => {
+      try {
+        const response = await fetch(
+          `/api/research-runs?fixture_id=${encodeURIComponent(activeFixtureId)}`,
+          { cache: "no-store" },
+        );
+        const result = (await response.json()) as {
+          research_runs?: ResearchRunRecord[];
+        };
+        const latest = result.research_runs?.[0];
+        if (active && response.ok && latest) setActiveRun(latest);
+      } catch {
+        // The connection badge handles persistent failures. Keep the last
+        // confirmed run state visible during a transient polling error.
+      }
+    }, 10_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [activeFixtureId, activeRun]);
 
   async function startResearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -195,22 +251,50 @@ export default function Home() {
         throw new Error(result.error || "The fixture could not be saved.");
       }
 
+      const runResponse = await fetch("/api/research-runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fixture_id: result.fixture.id }),
+      });
+      const runResult = (await runResponse.json()) as {
+        research_run?: ResearchRunRecord;
+        created?: boolean;
+        error?: string;
+        code?: string;
+      };
+
+      if (!runResponse.ok || !runResult.research_run) {
+        if (runResult.code === "SUPABASE_NOT_CONFIGURED") {
+          setDatabaseStatus("unconfigured");
+        }
+        throw new Error(
+          runResult.error || "The fixture was saved, but its research run could not start.",
+        );
+      }
+
       setActiveFixture(
         `${result.fixture.home_team} vs ${result.fixture.away_team}`,
       );
+      setActiveFixtureId(result.fixture.id);
       setFixtureMeta(
-        `${result.fixture.competition || "Competition not supplied"} · saved to Supabase`,
+        `${result.fixture.competition || "Competition not supplied"} · run ${runResult.research_run.id.slice(0, 8)}`,
       );
+      setActiveRun(runResult.research_run);
       setDatabaseStatus("connected");
       setHomeTeam("");
       setAwayTeam("");
       setCompetition("");
-      toast.success("Fixture saved to Supabase", {
+      toast.success(
+        runResult.created === false
+          ? "Research run already queued"
+          : "Research run queued",
+        {
         description:
-          "The persistent dossier is ready for research runs and model outputs.",
-      });
+          "The dossier and pending run are now tracked in Supabase.",
+        },
+      );
     } catch (error) {
-      toast.error("Could not save the fixture", {
+      toast.error("Could not start deep research", {
         description:
           error instanceof Error ? error.message : "Check the Site connection.",
       });
@@ -312,9 +396,13 @@ export default function Home() {
               <div className="fixture-scoreline"><strong>—</strong><small>PRE</small><strong>—</strong></div>
               <div><MiniMark label={activeFixture.split(" vs ")[1] || "Away"} /><span>AWAY</span></div>
             </div>
-            <div className="quality-meter">
-              <div className="quality-ring" style={{ "--score": "82%" } as React.CSSProperties}><span>82</span><small>/100</small></div>
-              <div><p>Evidence quality</p><span>14 sources · example</span></div>
+            <div className={`run-status run-status-${activeRun?.research_status || "idle"}`}>
+              <span className="run-status-dot" aria-hidden="true" />
+              <div>
+                <p>Research run</p>
+                <strong>{activeRun?.research_status || "Not queued"}</strong>
+                <span>{activeRun ? `ID ${activeRun.id.slice(0, 8)} · ${activeRun.model_version || "model pending"}` : "Create a dossier to begin"}</span>
+              </div>
             </div>
           </div>
 
