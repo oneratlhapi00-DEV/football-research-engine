@@ -49,6 +49,8 @@ export async function startBackgroundResearch(
         },
       },
     ],
+    // Web search is the worker's only tool, so required means every run must
+    // perform live retrieval rather than answer from model memory alone.
     tool_choice: "required",
     include: ["web_search_call.action.sources"],
     instructions: RESEARCH_INSTRUCTIONS,
@@ -59,7 +61,7 @@ export async function startBackgroundResearch(
         "football_fixture_research",
         {
           description:
-            "A sourced, pre-kickoff football fixture evidence record. Missing metrics are null.",
+            "A web-sourced, pre-kickoff football fixture evidence record. Missing metrics are null.",
         },
       ),
     },
@@ -67,24 +69,70 @@ export async function startBackgroundResearch(
     metadata: {
       research_run_id: runId,
       fixture_id: fixture.id,
+      retrieval_policy: "public_web_only",
     },
     safety_identifier: runId,
   });
 }
 
 export async function retrieveBackgroundResearch(responseId: string) {
-  return getOpenAI().responses.retrieve(responseId);
+  return getOpenAI().responses.retrieve(responseId, {
+    include: ["web_search_call.action.sources"],
+  });
+}
+
+function normalizeHttpsUrl(value: unknown) {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const parsedUrl = new URL(value);
+    if (parsedUrl.protocol !== "https:") return null;
+    parsedUrl.hash = "";
+    return parsedUrl.toString();
+  } catch {
+    return null;
+  }
+}
+
+function collectWebSearchSourceUrls(response: { output?: unknown }) {
+  const urls = new Set<string>();
+  if (!Array.isArray(response.output)) return urls;
+
+  for (const item of response.output) {
+    if (!item || typeof item !== "object") continue;
+    const candidate = item as {
+      type?: unknown;
+      action?: { sources?: unknown };
+    };
+    if (candidate.type !== "web_search_call") continue;
+    if (!Array.isArray(candidate.action?.sources)) continue;
+
+    for (const source of candidate.action.sources) {
+      if (!source || typeof source !== "object") continue;
+      const url = normalizeHttpsUrl((source as { url?: unknown }).url);
+      if (url) urls.add(url);
+    }
+  }
+
+  return urls;
 }
 
 export function parseResearchResponse(response: {
   status?: string | null;
   output_text?: string;
+  output?: unknown;
 }): ResearchPayload {
   if (response.status !== "completed") {
     throw new Error(`Research response ended with status ${response.status}.`);
   }
   if (!response.output_text) {
     throw new Error("Research response did not include structured output.");
+  }
+
+  const retrievedWebUrls = collectWebSearchSourceUrls(response);
+  if (!retrievedWebUrls.size) {
+    throw new Error(
+      "Research response did not expose any verifiable web-search source URLs.",
+    );
   }
 
   let parsed: unknown;
@@ -99,31 +147,31 @@ export function parseResearchResponse(response: {
     throw new Error("Research response failed schema validation.");
   }
 
-  const normalizeHttpsUrl = (value: string | null) => {
-    if (!value) return null;
-    try {
-      const parsedUrl = new URL(value);
-      return parsedUrl.protocol === "https:" ? parsedUrl.toString() : null;
-    } catch {
-      return null;
-    }
-  };
+  // The model may describe a source in structured output, but only URLs that
+  // were actually returned by the Responses API web-search ledger are trusted.
   const sources = validated.data.sources.flatMap((source) => {
     const url = normalizeHttpsUrl(source.url);
-    return url ? [{ ...source, url }] : [];
+    return url && retrievedWebUrls.has(url) ? [{ ...source, url }] : [];
   });
+
+  if (!sources.length) {
+    throw new Error(
+      "Research output cited no source that matched the web-search source ledger.",
+    );
+  }
 
   return {
     ...validated.data,
     sources,
-    team_news: validated.data.team_news.map((item) => ({
-      ...item,
-      source_url: normalizeHttpsUrl(item.source_url),
-    })),
-    data_quality: Math.min(
-      validated.data.data_quality,
-      sources.length ? 1 : 0.25,
-    ),
+    team_news: validated.data.team_news.map((item) => {
+      const sourceUrl = normalizeHttpsUrl(item.source_url);
+      return {
+        ...item,
+        source_url:
+          sourceUrl && retrievedWebUrls.has(sourceUrl) ? sourceUrl : null,
+      };
+    }),
+    data_quality: Math.min(validated.data.data_quality, sources.length ? 1 : 0.25),
   };
 }
 
