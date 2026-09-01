@@ -132,3 +132,19 @@ test("probability model withholds output when core evidence is absent", async ()
   assert.deepEqual(result.predictions, []);
   assert.match(result.warning, /withheld/i);
 });
+
+test("research response schema avoids unsupported URI formats", async () => {
+  const { ResearchPayloadSchema } = await vite.ssrLoadModule(
+    "/lib/research/schema.ts",
+  );
+  const { zodTextFormat } = await import("openai/helpers/zod");
+  const format = zodTextFormat(
+    ResearchPayloadSchema,
+    "football_fixture_research",
+  );
+  const schema = JSON.stringify(format.schema);
+
+  assert.doesNotMatch(schema, /"format":"uri"/);
+  assert.match(schema, /"source_url"/);
+  assert.match(schema, /"additionalProperties":false/);
+});

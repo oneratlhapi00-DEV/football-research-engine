@@ -33,7 +33,7 @@ export async function startBackgroundResearch(
   fixture: FootballFixture,
 ) {
   return getOpenAI().responses.create({
-    model: process.env.OPENAI_MODEL || "gpt-5.5",
+    model: process.env.OPENAI_MODEL || "gpt-5.6",
     background: true,
     store: true,
     reasoning: { effort: "high" },
@@ -98,7 +98,33 @@ export function parseResearchResponse(response: {
   if (!validated.success) {
     throw new Error("Research response failed schema validation.");
   }
-  return validated.data;
+
+  const normalizeHttpsUrl = (value: string | null) => {
+    if (!value) return null;
+    try {
+      const parsedUrl = new URL(value);
+      return parsedUrl.protocol === "https:" ? parsedUrl.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+  const sources = validated.data.sources.flatMap((source) => {
+    const url = normalizeHttpsUrl(source.url);
+    return url ? [{ ...source, url }] : [];
+  });
+
+  return {
+    ...validated.data,
+    sources,
+    team_news: validated.data.team_news.map((item) => ({
+      ...item,
+      source_url: normalizeHttpsUrl(item.source_url),
+    })),
+    data_quality: Math.min(
+      validated.data.data_quality,
+      sources.length ? 1 : 0.25,
+    ),
+  };
 }
 
 export function safeProviderError(error: unknown) {
@@ -111,4 +137,3 @@ export function safeProviderError(error: unknown) {
   if (error instanceof Error) return error.message.slice(0, 500);
   return "Unknown research provider error.";
 }
-

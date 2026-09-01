@@ -14,7 +14,7 @@ An evidence-first personal football research and value workspace running on
    - `OPENAI_API_KEY`
 
    Optional: set `OPENAI_MODEL` to override the background research model
-   (`gpt-5.5` by default).
+   (`gpt-5.6` by default).
 
 3. Redeploy the saved Site version after changing hosted environment values.
 
@@ -40,6 +40,18 @@ feed is connected.
 For an existing database, apply
 `supabase/migrations/20260901_research_worker_lifecycle_v2.sql` before deploying
 this worker version. New databases can use `supabase/schema.sql` directly.
+
+The connected activity workflows are:
+
+- `/api/odds` for manual bookmaker quote provenance and persisted point-EV
+  comparisons
+- `/api/bets` for a personal bet ledger (it never places bookmaker wagers)
+- `/api/bets/:id` for settlement and post-match error classification
+- `/api/performance` for settled-ledger ROI, win rate and market summaries
+
+Existing databases should also apply
+`supabase/migrations/20260901_activity_workflows_v3.sql` for quote verification
+and post-match audit fields.
 
 ## Prerequisites
 

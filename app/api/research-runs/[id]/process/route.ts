@@ -105,7 +105,7 @@ export async function POST(
       .from("research_runs")
       .update({
         provider_response_id: providerResponse.id,
-        model_version: process.env.OPENAI_MODEL || "gpt-5.5",
+        model_version: process.env.OPENAI_MODEL || "gpt-5.6",
         updated_at: new Date().toISOString(),
       })
       .eq("id", run.id);
@@ -132,4 +132,3 @@ export async function POST(
     );
   }
 }
-

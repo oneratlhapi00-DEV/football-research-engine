@@ -57,7 +57,10 @@ export const ResearchPayloadSchema = z.object({
       news_type: z.string(),
       status: z.string(),
       description: z.string(),
-      source_url: z.string().url().nullable(),
+      // Structured Outputs supports only a subset of JSON Schema. Keep URLs
+      // as plain strings here and validate HTTPS after the response returns;
+      // z.string().url() emits the unsupported `format: "uri"` keyword.
+      source_url: z.string().nullable(),
       confidence: rate,
     }),
   ),
@@ -65,7 +68,7 @@ export const ResearchPayloadSchema = z.object({
   sources: z.array(
     z.object({
       name: z.string(),
-      url: z.string().url(),
+      url: z.string(),
       source_type: z.enum([
         "official",
         "statistics",
@@ -85,4 +88,3 @@ export const ResearchPayloadSchema = z.object({
 
 export type TeamResearch = z.infer<typeof TeamResearchSchema>;
 export type ResearchPayload = z.infer<typeof ResearchPayloadSchema>;
-

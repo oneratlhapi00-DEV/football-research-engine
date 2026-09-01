@@ -118,6 +118,8 @@ create table if not exists public.bookmaker_odds (
   selection text not null,
   line numeric,
   odds numeric not null check (odds > 1),
+  is_verified boolean not null default false,
+  source_url text,
   recorded_at timestamptz not null default now()
 );
 
@@ -141,8 +143,17 @@ create table if not exists public.bets (
   selection text not null,
   odds numeric check (odds > 1),
   stake numeric check (stake >= 0),
-  result text,
+  result text check (result is null or result in ('pending', 'win', 'loss', 'push', 'void')),
   profit numeric,
+  final_score text,
+  audit_notes text,
+  error_classification text check (
+    error_classification is null or error_classification in (
+      'data', 'team_news', 'model', 'tactics', 'execution',
+      'correlation', 'variance'
+    )
+  ),
+  settled_at timestamptz,
   placed_at timestamptz not null default now()
 );
 
@@ -168,6 +179,12 @@ create index if not exists predictions_fixture_idx
   on public.predictions(fixture_id);
 create index if not exists bookmaker_odds_fixture_recorded_idx
   on public.bookmaker_odds(fixture_id, recorded_at desc);
+create index if not exists bookmaker_odds_run_idx
+  on public.bookmaker_odds(research_run_id);
+create index if not exists value_results_run_idx
+  on public.value_results(research_run_id);
+create index if not exists bets_fixture_placed_idx
+  on public.bets(fixture_id, placed_at desc);
 
 alter table public.fixtures enable row level security;
 alter table public.research_runs enable row level security;

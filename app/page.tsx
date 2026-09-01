@@ -38,6 +38,10 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toaster } from "@/components/ui/sonner";
+import {
+  ActivityWorkspace,
+  type WorkspaceView,
+} from "@/components/workspace/activity-panels";
 
 type MarketRow = {
   id: string;
@@ -109,11 +113,11 @@ type DatabaseStatus = "checking" | "connected" | "unconfigured" | "error";
 const initialMarkets: MarketRow[] = [];
 
 const navItems = [
-  [LayoutDashboard, "Research desk", true],
-  [Target, "Value scanner", false],
-  [WalletCards, "Bet tracker", false],
-  [BarChart3, "Performance", false],
-  [Archive, "Post-match audit", false],
+  ["research", LayoutDashboard, "Research desk"],
+  ["value", Target, "Value scanner"],
+  ["bets", WalletCards, "Bet tracker"],
+  ["performance", BarChart3, "Performance"],
+  ["audit", Archive, "Post-match audit"],
 ] as const;
 
 function pct(value: number | null) {
@@ -167,6 +171,7 @@ function MiniMark({ label }: { label: string }) {
 
 export default function Home() {
   const [markets, setMarkets] = useState(initialMarkets);
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("research");
   const [activeFixture, setActiveFixture] = useState("No active fixture");
   const [fixtureMeta, setFixtureMeta] = useState("Create a dossier to begin");
   const [mobileNav, setMobileNav] = useState(false);
@@ -413,6 +418,24 @@ export default function Home() {
     }
   }
 
+  async function retryResearch() {
+    if (!activeRun) return;
+    setResearching(true);
+    try {
+      await startProviderRun(activeRun.id);
+      await requestRunStatus(activeRun.id);
+      toast.success("Research run restarted", {
+        description: "The corrected background worker is collecting evidence now.",
+      });
+    } catch (error) {
+      toast.error("Could not restart research", {
+        description: error instanceof Error ? error.message : "Try again.",
+      });
+    } finally {
+      setResearching(false);
+    }
+  }
+
   function recalculate() {
     toast.success("Value gate recalculated", {
       description: `${qualified.length} selection${qualified.length === 1 ? "" : "s"} currently survive the conservative EV gate.`,
@@ -431,14 +454,16 @@ export default function Home() {
 
         <nav className="nav-stack" aria-label="Main navigation">
           <p className="nav-label">Workspace</p>
-          {navItems.map(([Icon, label, active]) => (
-            <button key={label} className={`nav-item ${active ? "nav-item-active" : ""}`} onClick={() => {
-              if (!active) toast.info(`${label} is mapped for the next build.`);
+          {navItems.map(([id, Icon, label]) => {
+            const active = workspaceView === id;
+            return (
+            <button key={id} className={`nav-item ${active ? "nav-item-active" : ""}`} onClick={() => {
+              setWorkspaceView(id);
               setMobileNav(false);
             }}>
               <Icon /><span>{label}</span>{active && <span className="nav-dot" />}
             </button>
-          ))}
+          );})}
         </nav>
 
         <div className="protocol-card">
@@ -461,7 +486,7 @@ export default function Home() {
         <header className="topbar">
           <div className="flex items-center gap-3">
             <Button variant="outline" size="icon" className="border-zinc-200 bg-white lg:hidden" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu /></Button>
-            <div><p className="eyebrow">Tuesday · 01 Sep 2026</p><h1>Research desk</h1></div>
+            <div><p className="eyebrow">Tuesday · 01 Sep 2026</p><h1>{navItems.find(([id]) => id === workspaceView)?.[2]}</h1></div>
           </div>
           <div className="topbar-actions">
             <div className="mode-chip"><span className="live-dot" />Early lineup mode</div>
@@ -470,6 +495,7 @@ export default function Home() {
         </header>
 
         <section className="workspace">
+          {workspaceView === "research" ? <>
           <div className="intro-row">
             <div>
               <p className="section-kicker"><Sparkles /> Evidence before action</p>
@@ -513,6 +539,7 @@ export default function Home() {
                 <strong>{activeRun?.research_status || "Not queued"}</strong>
                 <span>{activeRun ? `ID ${activeRun.id.slice(0, 8)} · ${activeRun.data_quality === null ? activeRun.model_version || "model pending" : `${Math.round(activeRun.data_quality * 100)}% evidence · ${liveSources.length} sources`}` : "Create a dossier to begin"}</span>
                 {activeRun?.error_message && <span className="run-status-error">{activeRun.error_message}</span>}
+                {activeRun?.research_status === "failed" && <button className="run-retry" disabled={researching} onClick={() => void retryResearch()}>{researching ? "Restarting…" : "Retry research"}</button>}
               </div>
             </div>
           </div>
@@ -645,6 +672,8 @@ export default function Home() {
               </div>
             </TabsContent>
           </Tabs>
+
+          </> : <ActivityWorkspace view={workspaceView} fixtureId={activeFixtureId} fixtureName={activeFixture} researchRunId={activeRun?.id || null} predictions={livePredictions} />}
 
           <footer className="site-footer"><p><ShieldCheck /> No guaranteed hit rate. Singles by default. Never stake money you cannot afford to lose.</p><span>For adults 21+ · Botswana · personal research workspace</span></footer>
         </section>
