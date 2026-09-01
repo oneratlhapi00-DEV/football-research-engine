@@ -18,6 +18,14 @@ const persistenceSource = await readFile(
   new URL("../lib/research/persistence.ts", import.meta.url),
   "utf8",
 );
+const openaiSource = await readFile(
+  new URL("../lib/research/openai.ts", import.meta.url),
+  "utf8",
+);
+const promptSource = await readFile(
+  new URL("../lib/research/prompt.ts", import.meta.url),
+  "utf8",
+);
 const pageSource = await readFile(
   new URL("../app/page.tsx", import.meta.url),
   "utf8",
@@ -42,6 +50,20 @@ test("worker starts a stored OpenAI background response", () => {
   assert.match(processRouteSource, /provider_response_id/);
   assert.match(processRouteSource, /research_status:\s*"running"/);
   assert.match(processRouteSource, /OPENAI_NOT_CONFIGURED/);
+});
+
+test("research worker is web-only and validates its evidence ledger", () => {
+  assert.match(openaiSource, /type:\s*"web_search"/);
+  assert.match(openaiSource, /external_web_access:\s*true/);
+  assert.match(openaiSource, /tool_choice:\s*"required"/);
+  assert.match(openaiSource, /web_search_call\.action\.sources/);
+  assert.match(openaiSource, /retrieval_policy:\s*"public_web_only"/);
+  assert.match(openaiSource, /collectWebSearchSourceUrls/);
+  assert.match(openaiSource, /retrievedWebUrls\.has\(url\)/);
+  assert.match(promptSource, /WEB-ONLY EVIDENCE CONTRACT/);
+  assert.match(promptSource, /Do not use unstated model memory/);
+  assert.match(promptSource, /Betway Botswana/);
+  assert.match(promptSource, /latest ten relevant meetings/);
 });
 
 test("status polling persists terminal structured outputs", () => {

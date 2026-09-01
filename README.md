@@ -26,16 +26,43 @@ research tables; owner-only API routes use the server credential.
 ## Research worker
 
 `POST /api/research-runs/:id/process` starts a stored OpenAI Responses API job
-with web search in background mode. `GET /api/research-runs/:id` polls that job
-and, when complete, validates its strict structured output before saving the
-sources, team statistics, team news, H2H record and deterministic model
-predictions to Supabase.
+with public web search in background mode. `GET /api/research-runs/:id` polls
+that job and, when complete, validates its strict structured output before
+saving the sources, team statistics, team news, H2H record and deterministic
+model predictions to Supabase.
+
+### Web-only deep-research policy
+
+The research worker has one external football-information retrieval capability:
+OpenAI web search. It does not call a football-data API or use an unstated API
+fallback. Web search is required for every run and is configured with Botswana
+location/timezone context and a high search context budget.
+
+Durable project preferences and methodology are encoded in the server-side
+research prompt as **engine policy**. They may tell the worker what to research
+(for example home/away form, xG/xGA, H2H, lineups, injuries, corners, cards and
+Betway Botswana execution context), but they are never factual evidence about a
+specific fixture. Fixture/team facts must come from pages retrieved during the
+current web-search run. Missing facts remain `null`.
+
+The worker requests `web_search_call.action.sources` from the Responses API.
+After completion, the backend builds a source allowlist from those returned web
+search results. A URL written into the structured model response is persisted
+only when it matches a URL from that API source ledger. A completed response
+with no verifiable web-search sources, or no matching cited source, fails rather
+than silently accepting model memory or invented provenance.
+
+The web-only mode deliberately accepts lower coverage instead of fabricated
+precision. If public pages do not expose a compatible xG definition, lineup,
+card/corner sample, injury status or Botswana-specific bookmaker quote, the
+engine records that evidence as unavailable. Prices from another Betway
+jurisdiction cannot be relabelled as Betway Botswana prices.
 
 The current probability layer is an evidence-conditioned Poisson baseline. It
 withholds predictions when comparable attacking or defensive evidence is
 missing, and its fair prices are always shown as reference values. Nothing is
 treated as an executable bookmaker quote until an independently verified odds
-feed is connected.
+record is available.
 
 For an existing database, apply
 `supabase/migrations/20260901_research_worker_lifecycle_v2.sql` before deploying
