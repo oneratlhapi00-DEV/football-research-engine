@@ -4,6 +4,20 @@ const count = z.number().int().nonnegative().nullable();
 const metric = z.number().nonnegative().nullable();
 const rate = z.number().min(0).max(1).nullable();
 
+export const FixtureIdentitySchema = z.object({
+  home_team: z.string(),
+  away_team: z.string(),
+  competition: z.string().nullable(),
+  kickoff: z.string().nullable(),
+  venue: z.string().nullable(),
+  as_of: z.string(),
+  fixture_status: z.string(),
+  identity_status: z.enum(["resolved", "ambiguous", "not_found"]),
+  identity_confidence: rate,
+  identity_notes: z.string(),
+  source_urls: z.array(z.string()),
+});
+
 export const TeamResearchSchema = z.object({
   name: z.string(),
   sample_type: z.enum(["home", "away", "overall", "mixed"]),
@@ -28,16 +42,30 @@ export const TeamResearchSchema = z.object({
   form_notes: z.string(),
 });
 
+export const ResearchClaimSchema = z.object({
+  claim_key: z.string(),
+  subject: z.string(),
+  claim_type: z.enum([
+    "identity",
+    "statistic",
+    "team_news",
+    "tactical",
+    "h2h",
+    "availability",
+    "other",
+  ]),
+  statement: z.string(),
+  value_text: z.string().nullable(),
+  value_number: z.number().nullable(),
+  value_unit: z.string().nullable(),
+  sample_definition: z.string().nullable(),
+  source_url: z.string().nullable(),
+  evidence_status: z.enum(["supported", "unsupported", "conflicting"]),
+  confidence: rate,
+});
+
 export const ResearchPayloadSchema = z.object({
-  fixture_identity: z.object({
-    home_team: z.string(),
-    away_team: z.string(),
-    competition: z.string().nullable(),
-    kickoff: z.string().nullable(),
-    as_of: z.string(),
-    fixture_status: z.string(),
-    identity_notes: z.string(),
-  }),
+  fixture_identity: FixtureIdentitySchema,
   home_team: TeamResearchSchema,
   away_team: TeamResearchSchema,
   h2h: z.object({
@@ -57,9 +85,6 @@ export const ResearchPayloadSchema = z.object({
       news_type: z.string(),
       status: z.string(),
       description: z.string(),
-      // Structured Outputs supports only a subset of JSON Schema. Keep URLs
-      // as plain strings here and validate HTTPS after the response returns;
-      // z.string().url() emits the unsupported `format: "uri"` keyword.
       source_url: z.string().nullable(),
       confidence: rate,
     }),
@@ -79,6 +104,7 @@ export const ResearchPayloadSchema = z.object({
       reliability_score: rate,
     }),
   ),
+  claims: z.array(ResearchClaimSchema),
   strongest_supporting_factor: z.string(),
   strongest_counter_factor: z.string(),
   invalidation_condition: z.string(),
@@ -86,5 +112,7 @@ export const ResearchPayloadSchema = z.object({
   data_quality: z.number().min(0).max(1),
 });
 
+export type FixtureIdentity = z.infer<typeof FixtureIdentitySchema>;
 export type TeamResearch = z.infer<typeof TeamResearchSchema>;
+export type ResearchClaim = z.infer<typeof ResearchClaimSchema>;
 export type ResearchPayload = z.infer<typeof ResearchPayloadSchema>;
